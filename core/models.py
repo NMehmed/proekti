@@ -1,0 +1,181 @@
+from django.conf import settings
+from django.contrib.auth.models import AbstractUser
+from django.core.exceptions import ValidationError
+from django.db import models, transaction
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
+
+
+class User(AbstractUser):
+    """User profile. Carries the project memberships and assigned tasks."""
+
+
+class Project(models.Model):
+    name = models.CharField(max_length=200)
+    description = models.TextField(blank=True)
+    members = models.ManyToManyField(
+        settings.AUTH_USER_MODEL, through="Membership", related_name="projects"
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_projects",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def save(self, *args, **kwargs):
+        is_new = self._state.adding
+        with transaction.atomic():
+            super().save(*args, **kwargs)
+            # The creator starts out as the owner, so that a new project has one.
+            if is_new and self.created_by_id:
+                self.memberships.get_or_create(
+                    user_id=self.created_by_id,
+                    defaults={"role": Membership.Role.OWNER},
+                )
+
+    def __str__(self):
+        return self.name
+
+
+class Membership(models.Model):
+    """A user's role in a project; one membership per user and project."""
+
+    class Role(models.TextChoices):
+        OWNER = "owner", "Owner"
+        ADMIN = "admin", "Admin"
+        MEMBER = "member", "Member"
+        VIEWER = "viewer", "Viewer"
+
+    class Permission(models.TextChoices):
+        VIEW_PROJECT = "view_project", "View project"
+        EDIT_PROJECT = "edit_project", "Edit project"
+        DELETE_PROJECT = "delete_project", "Delete project"
+        MANAGE_MEMBERS = "manage_members", "Manage members"
+        ADD_TASK = "add_task", "Add task"
+        CHANGE_TASK = "change_task", "Change task"
+        DELETE_TASK = "delete_task", "Delete task"
+
+    # Highest rank first: a member may only manage the roles below their own.
+    ROLE_HIERARCHY = (Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER)
+
+    ROLE_PERMISSIONS = {
+        Role.OWNER: frozenset(Permission),
+        Role.ADMIN: frozenset(Permission) - {Permission.DELETE_PROJECT},
+        Role.MEMBER: frozenset(
+            {Permission.VIEW_PROJECT, Permission.ADD_TASK, Permission.CHANGE_TASK}
+        ),
+        Role.VIEWER: frozenset({Permission.VIEW_PROJECT}),
+    }
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="memberships",
+    )
+    project = models.ForeignKey(
+        Project, on_delete=models.CASCADE, related_name="memberships"
+    )
+    role = models.CharField(
+        max_length=20, choices=Role.choices, default=Role.MEMBER
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "project"], name="unique_membership_per_project"
+            ),
+            # The values are spelled out because Meta cannot see Role;
+            # test_models checks that they stay equal to Role.values.
+            models.CheckConstraint(
+                condition=models.Q(role__in=["owner", "admin", "member", "viewer"]),
+                name="membership_role_valid",
+            ),
+        ]
+
+    def has_perm(self, permission: Permission) -> bool:
+        """Whether the role grants this permission in the project."""
+        return permission in self.ROLE_PERMISSIONS[self.role]
+
+    def can_manage(self, role: Role) -> bool:
+        """Whether the member may add, remove or change members with this role."""
+        if not self.has_perm(self.Permission.MANAGE_MEMBERS):
+            return False
+        hierarchy = self.ROLE_HIERARCHY
+        return hierarchy.index(role) > hierarchy.index(self.role)
+
+    def __str__(self):
+        return f"{self.user} in {self.project} ({self.role})"
+
+
+class Task(models.Model):
+    """A unit of work in a project, optionally assigned to one user."""
+
+    class Status(models.TextChoices):
+        TODO = "todo", "To do"
+        IN_PROGRESS = "in_progress", "In progress"
+        DONE = "done", "Done"
+
+    title = models.CharField(max_length=200)
+    description = models.TextField(blank=True)
+    project = models.ForeignKey(
+        Project, on_delete=models.CASCADE, related_name="tasks"
+    )
+    assignee = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="tasks",
+    )
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.TODO
+    )
+    due_date = models.DateField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            # Spelled out like Membership's role check; test_models keeps them in sync.
+            models.CheckConstraint(
+                condition=models.Q(status__in=["todo", "in_progress", "done"]),
+                name="task_status_valid",
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        self._check_assignee_is_member()
+
+    def save(self, *args, **kwargs):
+        # Validation doesn't run on save, so the assignee rule is applied here too.
+        self._check_assignee_is_member()
+        super().save(*args, **kwargs)
+
+    def _check_assignee_is_member(self):
+        """An assignee has to be a member of the task's project."""
+        if (
+            self.assignee_id is not None
+            and self.project_id is not None
+            and not Membership.objects.filter(
+                project_id=self.project_id, user_id=self.assignee_id
+            ).exists()
+        ):
+            raise ValidationError(
+                {"assignee": "The assignee must be a member of the project."}
+            )
+
+    def __str__(self):
+        return self.title
+
+
+@receiver(post_delete, sender=Membership)
+def unassign_leaving_member(instance, using, **kwargs):
+    """Keep the assignee rule true when a member leaves a project."""
+    Task.objects.using(using).filter(
+        project_id=instance.project_id, assignee_id=instance.user_id
+    ).update(assignee=None)

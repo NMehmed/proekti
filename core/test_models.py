@@ -1,0 +1,218 @@
+from django.conf import settings
+from django.contrib.auth import authenticate, get_user_model
+from django.core.exceptions import ValidationError
+from django.db import IntegrityError, transaction
+from django.test import TestCase
+
+from .models import Membership, Project, Task
+
+User = get_user_model()
+
+PASSWORD = "correct-horse-battery"
+
+
+class UserAuthenticationTests(TestCase):
+    def test_auth_user_model_is_the_core_user(self):
+        self.assertEqual(settings.AUTH_USER_MODEL, User._meta.label)
+
+    def test_user_relations_target_the_custom_user_model(self):
+        for model, field_name in (
+            (Project, "created_by"),
+            (Membership, "user"),
+            (Task, "assignee"),
+        ):
+            with self.subTest(field=f"{model.__name__}.{field_name}"):
+                self.assertIs(model._meta.get_field(field_name).related_model, User)
+
+    def test_password_is_hashed_and_authentication_works(self):
+        user = User.objects.create_user("alice", password=PASSWORD)
+        self.assertNotEqual(user.password, PASSWORD)
+        self.assertEqual(authenticate(username="alice", password=PASSWORD), user)
+        self.assertIsNone(authenticate(username="alice", password="wrong-password"))
+
+    def test_inactive_user_cannot_authenticate(self):
+        User.objects.create_user("alice", password=PASSWORD, is_active=False)
+        self.assertIsNone(authenticate(username="alice", password=PASSWORD))
+
+    def test_superuser_can_use_the_admin_site(self):
+        dave = User.objects.create_superuser("dave", "dave@example.com", PASSWORD)
+        self.assertTrue(dave.is_staff)
+        self.assertTrue(dave.is_superuser)
+
+
+class ProjectOwnershipTests(TestCase):
+    def setUp(self):
+        self.creator = User.objects.create_user("alice")
+
+    def test_creator_becomes_the_owner_of_a_new_project(self):
+        project = Project.objects.create(name="Apollo", created_by=self.creator)
+        membership = project.memberships.get(user=self.creator)
+        self.assertEqual(membership.role, Membership.Role.OWNER)
+
+    def test_project_without_a_creator_starts_without_members(self):
+        project = Project.objects.create(name="Apollo")
+        self.assertFalse(project.memberships.exists())
+
+    def test_later_saves_do_not_add_memberships(self):
+        project = Project.objects.create(name="Apollo", created_by=self.creator)
+        project.name = "Artemis"
+        project.save()
+        self.assertEqual(project.memberships.count(), 1)
+
+    def test_deleting_the_creator_keeps_the_project(self):
+        project = Project.objects.create(name="Apollo", created_by=self.creator)
+        self.creator.delete()
+        project.refresh_from_db()
+        self.assertIsNone(project.created_by)
+
+    def test_deleting_a_project_removes_its_memberships_and_tasks(self):
+        project = Project.objects.create(name="Apollo", created_by=self.creator)
+        Task.objects.create(project=project, title="Spec", assignee=self.creator)
+        project.delete()
+        self.assertFalse(Membership.objects.exists())
+        self.assertFalse(Task.objects.exists())
+
+
+class TaskAssignmentTests(TestCase):
+    def setUp(self):
+        self.member = User.objects.create_user("alice")
+        self.outsider = User.objects.create_user("bob")
+        self.project = Project.objects.create(name="Apollo")
+        self.project.memberships.create(user=self.member)
+
+    def test_task_can_be_assigned_to_a_member_or_left_unassigned(self):
+        for assignee in (self.member, None):
+            with self.subTest(assignee=assignee):
+                task = Task.objects.create(
+                    project=self.project, title="Spec", assignee=assignee
+                )
+                self.assertEqual(task.assignee, assignee)
+
+    def test_task_cannot_be_assigned_to_a_non_member(self):
+        with self.assertRaises(ValidationError) as caught:
+            Task.objects.create(
+                project=self.project, title="Spec", assignee=self.outsider
+            )
+        self.assertIn("assignee", caught.exception.message_dict)
+        self.assertFalse(Task.objects.exists())
+
+    def test_reassigning_to_a_non_member_is_rejected(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        task.assignee = self.outsider
+        with self.assertRaises(ValidationError):
+            task.save()
+        task.refresh_from_db()
+        self.assertEqual(task.assignee, self.member)
+
+    def test_model_validation_reports_the_assignee_field(self):
+        task = Task(project=self.project, title="Spec", assignee=self.outsider)
+        with self.assertRaises(ValidationError) as caught:
+            task.full_clean()
+        self.assertEqual(list(caught.exception.message_dict), ["assignee"])
+
+    def test_removing_a_member_unassigns_their_tasks_in_that_project_only(self):
+        other = Project.objects.create(name="Zephyr")
+        other.memberships.create(user=self.member)
+        here = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        there = Task.objects.create(project=other, title="Build", assignee=self.member)
+        self.project.memberships.get(user=self.member).delete()
+        here.refresh_from_db()
+        there.refresh_from_db()
+        self.assertIsNone(here.assignee)
+        self.assertEqual(there.assignee, self.member)
+
+    def test_removing_members_in_bulk_also_unassigns_tasks(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        self.project.memberships.filter(user=self.member).delete()
+        task.refresh_from_db()
+        self.assertIsNone(task.assignee)
+
+
+class RolePermissionTests(TestCase):
+    def membership(self, role):
+        return Membership(role=role)
+
+    def test_every_role_has_a_known_set_of_permissions(self):
+        self.assertEqual(set(Membership.ROLE_PERMISSIONS), set(Membership.Role))
+        for role, permissions in Membership.ROLE_PERMISSIONS.items():
+            with self.subTest(role=role):
+                self.assertLessEqual(set(permissions), set(Membership.Permission))
+
+    def test_viewers_are_read_only_and_owners_can_do_everything(self):
+        viewer = self.membership(Membership.Role.VIEWER)
+        owner = self.membership(Membership.Role.OWNER)
+        self.assertEqual(
+            {p for p in Membership.Permission if viewer.has_perm(p)},
+            {Membership.Permission.VIEW_PROJECT},
+        )
+        self.assertTrue(all(owner.has_perm(p) for p in Membership.Permission))
+
+    def test_admins_can_do_everything_except_deleting_the_project(self):
+        admin = self.membership(Membership.Role.ADMIN)
+        self.assertEqual(
+            {p for p in Membership.Permission if not admin.has_perm(p)},
+            {Membership.Permission.DELETE_PROJECT},
+        )
+
+    def test_members_add_and_change_tasks_but_cannot_delete_them(self):
+        member = self.membership(Membership.Role.MEMBER)
+        self.assertEqual(
+            {p for p in Membership.Permission if member.has_perm(p)},
+            {
+                Membership.Permission.VIEW_PROJECT,
+                Membership.Permission.ADD_TASK,
+                Membership.Permission.CHANGE_TASK,
+            },
+        )
+
+    def test_members_can_only_manage_roles_below_their_own(self):
+        manageable_roles = {
+            Membership.Role.OWNER: {
+                Membership.Role.ADMIN,
+                Membership.Role.MEMBER,
+                Membership.Role.VIEWER,
+            },
+            Membership.Role.ADMIN: {Membership.Role.MEMBER, Membership.Role.VIEWER},
+            Membership.Role.MEMBER: set(),
+            Membership.Role.VIEWER: set(),
+        }
+        for role, expected in manageable_roles.items():
+            with self.subTest(role=role):
+                member = self.membership(role)
+                self.assertEqual(
+                    {target for target in Membership.Role if member.can_manage(target)},
+                    expected,
+                )
+
+
+class DbConstraintTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("alice")
+        self.project = Project.objects.create(name="Apollo")
+        self.membership = self.project.memberships.create(user=self.user)
+        self.task = Task.objects.create(project=self.project, title="Spec")
+
+    def test_check_constraints_match_the_model_choices(self):
+        for model, constraint_name, choices in (
+            (Membership, "membership_role_valid", Membership.Role.values),
+            (Task, "task_status_valid", Task.Status.values),
+        ):
+            with self.subTest(model=model.__name__):
+                constraint = next(
+                    c for c in model._meta.constraints if c.name == constraint_name
+                )
+                self.assertEqual(constraint.condition.children[0][1], choices)
+
+    def test_database_rejects_unknown_roles(self):
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Membership.objects.filter(pk=self.membership.pk).update(role="boss")
+
+    def test_database_rejects_unknown_task_statuses(self):
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Task.objects.filter(pk=self.task.pk).update(status="later")

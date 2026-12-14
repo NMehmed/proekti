@@ -1,0 +1,78 @@
+from datetime import date, datetime
+
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
+from ninja import Field, Schema
+from pydantic import field_validator
+
+from .models import Membership, Task
+
+
+class UserCreateIn(Schema):
+    username: str = Field(min_length=1, max_length=150)
+    email: str = Field(default="", max_length=254)
+    password: str
+
+    @field_validator("password")
+    @classmethod
+    def check_password(cls, value: str) -> str:
+        # Applies the validators from AUTH_PASSWORD_VALIDATORS.
+        try:
+            validate_password(value)
+        except DjangoValidationError as exc:
+            raise ValueError("; ".join(exc.messages)) from exc
+        return value
+
+
+class UserOut(Schema):
+    id: int
+    username: str
+    email: str
+    first_name: str
+    last_name: str
+
+
+class ProjectIn(Schema):
+    name: str = Field(min_length=1, max_length=200)
+    description: str = ""
+
+
+class ProjectOut(Schema):
+    id: int
+    name: str
+    description: str
+    created_at: datetime
+
+
+class MembershipIn(Schema):
+    user_id: int
+    role: Membership.Role = Membership.Role.MEMBER
+
+
+class MembershipOut(Schema):
+    id: int
+    user: UserOut
+    project_id: int
+    role: Membership.Role
+
+
+class TaskIn(Schema):
+    """Body for creating a task; the project comes from the URL path."""
+
+    title: str = Field(min_length=1, max_length=200)
+    description: str = ""
+    assignee_id: int | None = None
+    status: Task.Status = Task.Status.TODO
+    due_date: date | None = None
+
+
+class TaskOut(Schema):
+    id: int
+    project_id: int
+    title: str
+    description: str
+    status: Task.Status
+    due_date: date | None
+    assignee: UserOut | None
+    created_at: datetime
+    updated_at: datetime
