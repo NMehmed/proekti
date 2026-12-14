@@ -1,0 +1,190 @@
+from django.contrib.auth import authenticate, get_user_model, login, logout
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import IntegrityError, transaction
+from django.db.models import F
+from django.middleware.csrf import get_token
+from ninja import NinjaAPI, Router
+from ninja.errors import HttpError
+from ninja.security import django_auth
+from ninja.utils import check_csrf
+
+from . import schemas
+from .models import Membership, Project, Task
+
+User = get_user_model()
+
+api = NinjaAPI(title="Projects API", auth=django_auth)
+
+auth_router = Router(tags=["auth"])
+users_router = Router(tags=["users"])
+projects_router = Router(tags=["projects"])
+
+
+@api.exception_handler(DjangoValidationError)
+def on_model_validation_error(request, exc: DjangoValidationError):
+    """Model errors get the same shape as Ninja's request validation errors."""
+    errors_by_field = (
+        exc.message_dict if hasattr(exc, "error_dict") else {"__all__": exc.messages}
+    )
+    errors = [
+        {"type": "value_error", "loc": ["body", "payload", field], "msg": message}
+        for field, messages in errors_by_field.items()
+        for message in messages
+    ]
+    return api.create_response(request, {"detail": errors}, status=422)
+
+
+def require_csrf_token(request):
+    """Cookie auth checks CSRF itself; anonymous endpoints have to ask for it."""
+    if check_csrf(request):
+        raise HttpError(403, "CSRF check Failed.")
+
+
+def membership_or_404(request, project_id: int) -> Membership:
+    """The requesting user's membership; 404 keeps projects they can't see invisible."""
+    try:
+        return Membership.objects.select_related("project").get(
+            project_id=project_id, user=request.auth
+        )
+    except Membership.DoesNotExist:
+        raise HttpError(404, "Project not found.") from None
+
+
+def project_with_role(project: Project, role: str) -> dict:
+    return {**schemas.ProjectOut.model_validate(project).model_dump(), "role": role}
+
+
+def renamed_validation_error(
+    exc: DjangoValidationError, renames: dict
+) -> DjangoValidationError:
+    """Move model errors onto the request fields, e.g. assignee -> assignee_id."""
+    errors_by_field = {
+        renames.get(field, field): messages
+        for field, messages in exc.message_dict.items()
+    }
+    return DjangoValidationError(errors_by_field)
+
+
+@auth_router.get("/csrf", response=schemas.CsrfOut, auth=None)
+def csrf_token(request):
+    # get_token() also asks Django to set the CSRF cookie on this response.
+    return {"csrf_token": get_token(request)}
+
+
+@auth_router.post("/register", response={201: schemas.UserOut}, auth=None)
+def register(request, payload: schemas.UserCreateIn):
+    require_csrf_token(request)
+    try:
+        with transaction.atomic():
+            user = User.objects.create_user(
+                payload.username, payload.email, payload.password
+            )
+            login(request, user)
+    except IntegrityError:
+        raise HttpError(409, "This username is already taken.") from None
+    return 201, user
+
+
+@auth_router.post("/login", response=schemas.UserOut, auth=None)
+def user_login(request, payload: schemas.LoginIn):
+    require_csrf_token(request)
+    user = authenticate(
+        request, username=payload.username, password=payload.password
+    )
+    if user is None:
+        raise HttpError(401, "Incorrect username or password.")
+    login(request, user)
+    return user
+
+
+@auth_router.post("/logout", response={204: None})
+def user_logout(request):
+    logout(request)
+    return 204, None
+
+
+@auth_router.get("/me", response=schemas.UserOut)
+def current_user(request):
+    return request.auth
+
+
+@users_router.get("", response=list[schemas.UserOut])
+def list_users(request):
+    return User.objects.filter(is_active=True).order_by("username")
+
+
+@projects_router.get("", response=list[schemas.ProjectWithRoleOut])
+def list_projects(request):
+    return (
+        Project.objects.filter(memberships__user=request.auth)
+        .annotate(role=F("memberships__role"))
+        .order_by("name")
+    )
+
+
+@projects_router.post("", response={201: schemas.ProjectWithRoleOut})
+def create_project(request, payload: schemas.ProjectIn):
+    # Project.save() makes the creator the owner.
+    project = Project.objects.create(**payload.model_dump(), created_by=request.auth)
+    return 201, project_with_role(project, Membership.Role.OWNER)
+
+
+@projects_router.get("/{project_id}", response=schemas.ProjectWithRoleOut)
+def get_project(request, project_id: int):
+    membership = membership_or_404(request, project_id)
+    return project_with_role(membership.project, membership.role)
+
+
+@projects_router.get("/{project_id}/members", response=list[schemas.MembershipOut])
+def list_members(request, project_id: int):
+    membership_or_404(request, project_id)
+    return (
+        Membership.objects.filter(project_id=project_id)
+        .select_related("user")
+        .order_by("user__username")
+    )
+
+
+@projects_router.post("/{project_id}/members", response={201: schemas.MembershipOut})
+def add_member(request, project_id: int, payload: schemas.MembershipIn):
+    membership = membership_or_404(request, project_id)
+    if not membership.can_manage(payload.role):
+        raise HttpError(403, "You cannot add a member with this role.")
+    if not User.objects.filter(pk=payload.user_id, is_active=True).exists():
+        raise HttpError(422, "Unknown user.")
+    try:
+        with transaction.atomic():
+            new_member = Membership.objects.create(
+                project_id=project_id, user_id=payload.user_id, role=payload.role
+            )
+    except IntegrityError:
+        raise HttpError(409, "This user is already a member of the project.") from None
+    return 201, new_member
+
+
+@projects_router.get("/{project_id}/tasks", response=list[schemas.TaskOut])
+def list_tasks(request, project_id: int):
+    membership_or_404(request, project_id)
+    return (
+        Task.objects.filter(project_id=project_id)
+        .select_related("assignee")
+        .order_by("created_at", "pk")
+    )
+
+
+@projects_router.post("/{project_id}/tasks", response={201: schemas.TaskOut})
+def create_task(request, project_id: int, payload: schemas.TaskIn):
+    membership = membership_or_404(request, project_id)
+    if not membership.has_perm(Membership.Permission.ADD_TASK):
+        raise HttpError(403, "You cannot add tasks to this project.")
+    # Task.save() enforces the assignee rule; its error becomes a 422.
+    try:
+        task = Task.objects.create(project_id=project_id, **payload.model_dump())
+    except DjangoValidationError as exc:
+        raise renamed_validation_error(exc, {"assignee": "assignee_id"}) from None
+    return 201, task
+
+
+api.add_router("/auth", auth_router)
+api.add_router("/users", users_router)
+api.add_router("/projects", projects_router)

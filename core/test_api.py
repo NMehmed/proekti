@@ -1,0 +1,359 @@
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.test import Client, TestCase
+
+from .models import Membership, Project, Task
+
+User = get_user_model()
+
+PASSWORD = "correct-horse-battery"
+
+
+def api_timestamp(value):
+    """The JSON form a datetime takes in a Ninja response."""
+    return value.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def user_json(user):
+    return {
+        "id": user.pk,
+        "username": user.username,
+        "email": user.email,
+        "first_name": user.first_name,
+        "last_name": user.last_name,
+    }
+
+
+class AuthApiTests(TestCase):
+    def create_user(self, username="alice", **extra):
+        return User.objects.create_user(username, password=PASSWORD, **extra)
+
+    def post_register(self, username="alice", password=PASSWORD):
+        return self.client.post(
+            "/api/auth/register",
+            {"username": username, "email": "alice@example.com", "password": password},
+            content_type="application/json",
+        )
+
+    def post_login(self, username="alice", password=PASSWORD):
+        return self.client.post(
+            "/api/auth/login",
+            {"username": username, "password": password},
+            content_type="application/json",
+        )
+
+    def test_csrf_endpoint_returns_a_token_and_sets_the_cookie(self):
+        client = Client(enforce_csrf_checks=True)
+        response = client.get("/api/auth/csrf")
+        self.assertEqual(response.status_code, 200)
+        token = response.json()["csrf_token"]
+        self.assertTrue(token)
+        # The cookie holds a masked form of the token, so only its presence is checked.
+        self.assertIn(settings.CSRF_COOKIE_NAME, client.cookies)
+
+    def test_register_creates_a_user_and_logs_them_in(self):
+        response = self.post_register()
+        alice = User.objects.get(username="alice")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json(), user_json(alice))
+        self.assertEqual(self.client.get("/api/auth/me").json(), user_json(alice))
+
+    def test_register_rejects_a_weak_password(self):
+        response = self.post_register(password="pass")
+        self.assertEqual(response.status_code, 422)
+        self.assertFalse(User.objects.exists())
+
+    def test_register_rejects_a_taken_username(self):
+        self.create_user("alice")
+        response = self.post_register("alice")
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(User.objects.count(), 1)
+
+    def test_login_returns_the_user(self):
+        alice = self.create_user()
+        response = self.post_login()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), user_json(alice))
+
+    def test_login_rejects_a_wrong_password(self):
+        self.create_user()
+        self.assertEqual(self.post_login(password="wrong-password").status_code, 401)
+
+    def test_login_rejects_an_inactive_user(self):
+        self.create_user(is_active=False)
+        self.assertEqual(self.post_login().status_code, 401)
+
+    def test_logout_ends_the_session(self):
+        self.create_user()
+        self.post_login()
+        response = self.client.post("/api/auth/logout")
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(self.client.get("/api/auth/me").status_code, 401)
+
+    def test_anonymous_requests_are_rejected(self):
+        for url in ("/api/auth/me", "/api/users", "/api/projects"):
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, 401)
+
+    def test_unsafe_requests_need_a_csrf_token(self):
+        client = Client(enforce_csrf_checks=True)
+        self.create_user()
+        credentials = {"username": "alice", "password": PASSWORD}
+
+        def post(url, payload, token=None):
+            headers = {"HTTP_X_CSRFTOKEN": token} if token else {}
+            return client.post(url, payload, content_type="application/json", **headers)
+
+        def fresh_token():
+            return client.get("/api/auth/csrf").json()["csrf_token"]
+
+        self.assertEqual(post("/api/auth/login", credentials).status_code, 403)
+        self.assertEqual(
+            post("/api/auth/login", credentials, fresh_token()).status_code, 200
+        )
+        # login() rotates the CSRF token, so a new one is needed afterwards.
+        self.assertEqual(post("/api/projects", {"name": "Apollo"}).status_code, 403)
+        response = post("/api/projects", {"name": "Apollo"}, fresh_token())
+        self.assertEqual(response.status_code, 201)
+
+
+class UserApiTests(TestCase):
+    def test_lists_active_users(self):
+        alice = User.objects.create_user("alice", password=PASSWORD)
+        bob = User.objects.create_user("bob")
+        User.objects.create_user("frank", is_active=False)
+        self.client.login(username="alice", password=PASSWORD)
+        response = self.client.get("/api/users")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), [user_json(alice), user_json(bob)])
+
+
+class ProjectApiTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.owner = User.objects.create_user("alice", password=PASSWORD)
+        cls.admin = User.objects.create_user("bob", password=PASSWORD)
+        cls.member = User.objects.create_user("carol", password=PASSWORD)
+        cls.viewer = User.objects.create_user("dave", password=PASSWORD)
+        cls.outsider = User.objects.create_user("erin", password=PASSWORD)
+        cls.inactive = User.objects.create_user(
+            "frank", password=PASSWORD, is_active=False
+        )
+        cls.project = Project.objects.create(name="Apollo", created_by=cls.owner)
+        cls.project.memberships.create(user=cls.admin, role=Membership.Role.ADMIN)
+        cls.project.memberships.create(user=cls.member)
+        cls.project.memberships.create(user=cls.viewer, role=Membership.Role.VIEWER)
+        cls.other = Project.objects.create(name="Zephyr", created_by=cls.outsider)
+
+    def login_as(self, user):
+        self.client.login(username=user.username, password=PASSWORD)
+
+    def post(self, url, payload):
+        return self.client.post(url, payload, content_type="application/json")
+
+    def members_url(self):
+        return f"/api/projects/{self.project.pk}/members"
+
+    def tasks_url(self):
+        return f"/api/projects/{self.project.pk}/tasks"
+
+    def test_lists_only_my_projects_with_my_role(self):
+        for user, expected in (
+            (self.admin, [("Apollo", "admin")]),
+            (self.outsider, [("Zephyr", "owner")]),
+        ):
+            with self.subTest(user=user.username):
+                self.login_as(user)
+                response = self.client.get("/api/projects")
+                self.assertEqual(
+                    [(project["name"], project["role"]) for project in response.json()],
+                    expected,
+                )
+
+    def test_creating_a_project_makes_me_its_owner(self):
+        self.login_as(self.outsider)
+        response = self.post(
+            "/api/projects", {"name": "Artemis", "description": "Moon base"}
+        )
+        artemis = Project.objects.get(name="Artemis")
+        self.assertEqual(response.status_code, 201)
+        data = response.json()
+        self.assertEqual(data.pop("created_at"), api_timestamp(artemis.created_at))
+        self.assertEqual(
+            data,
+            {
+                "id": artemis.pk,
+                "name": "Artemis",
+                "description": "Moon base",
+                "role": "owner",
+            },
+        )
+        self.assertEqual(artemis.created_by, self.outsider)
+        self.assertEqual(
+            artemis.memberships.get(user=self.outsider).role, Membership.Role.OWNER
+        )
+
+    def test_project_detail_shows_my_role(self):
+        for user, role in ((self.owner, "owner"), (self.viewer, "viewer")):
+            with self.subTest(user=user.username):
+                self.login_as(user)
+                response = self.client.get(f"/api/projects/{self.project.pk}")
+                self.assertEqual(response.json()["role"], role)
+
+    def test_project_is_invisible_to_non_members(self):
+        self.login_as(self.outsider)
+        for url in (
+            f"/api/projects/{self.project.pk}",
+            self.members_url(),
+            self.tasks_url(),
+        ):
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_lists_members_with_their_roles(self):
+        self.login_as(self.viewer)
+        response = self.client.get(self.members_url())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [
+                (member["user"]["username"], member["role"])
+                for member in response.json()
+            ],
+            [
+                ("alice", "owner"),
+                ("bob", "admin"),
+                ("carol", "member"),
+                ("dave", "viewer"),
+            ],
+        )
+        self.assertEqual(
+            response.json()[0],
+            {
+                "id": Membership.objects.get(user=self.owner).pk,
+                "user": user_json(self.owner),
+                "project_id": self.project.pk,
+                "role": "owner",
+            },
+        )
+
+    def test_adds_a_member_when_i_can_manage_that_role(self):
+        for manager, role in ((self.owner, "admin"), (self.admin, "viewer")):
+            with self.subTest(manager=manager.username):
+                Membership.objects.filter(user=self.outsider).delete()
+                self.login_as(manager)
+                response = self.post(
+                    self.members_url(), {"user_id": self.outsider.pk, "role": role}
+                )
+                membership = Membership.objects.get(
+                    user=self.outsider, project=self.project
+                )
+                self.assertEqual(response.status_code, 201)
+                self.assertEqual(
+                    response.json(),
+                    {
+                        "id": membership.pk,
+                        "user": user_json(self.outsider),
+                        "project_id": self.project.pk,
+                        "role": role,
+                    },
+                )
+
+    def test_rejects_adding_a_member_with_a_role_i_cannot_manage(self):
+        cases = (
+            (self.admin, "owner"),
+            (self.admin, "admin"),
+            (self.member, "member"),
+            (self.viewer, "viewer"),
+        )
+        for manager, role in cases:
+            with self.subTest(manager=manager.username, role=role):
+                self.login_as(manager)
+                response = self.post(
+                    self.members_url(), {"user_id": self.outsider.pk, "role": role}
+                )
+                self.assertEqual(response.status_code, 403)
+        self.assertFalse(self.project.memberships.filter(user=self.outsider).exists())
+
+    def test_rejects_adding_someone_who_is_already_a_member(self):
+        self.login_as(self.owner)
+        response = self.post(self.members_url(), {"user_id": self.admin.pk})
+        self.assertEqual(response.status_code, 409)
+
+    def test_rejects_adding_an_unknown_or_inactive_user(self):
+        self.login_as(self.owner)
+        for user_id in (self.inactive.pk, 999_999):
+            with self.subTest(user_id=user_id):
+                response = self.post(self.members_url(), {"user_id": user_id})
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(response.json(), {"detail": "Unknown user."})
+
+    def test_lists_only_the_tasks_of_the_project(self):
+        mine = Task.objects.create(project=self.project, title="Spec")
+        Task.objects.create(project=self.other, title="Elsewhere")
+        self.login_as(self.viewer)
+        response = self.client.get(self.tasks_url())
+        self.assertEqual([task["id"] for task in response.json()], [mine.pk])
+
+    def test_members_can_add_tasks(self):
+        self.login_as(self.member)
+        response = self.post(
+            self.tasks_url(),
+            {
+                "title": "Write spec",
+                "description": "First draft",
+                "assignee_id": self.viewer.pk,
+                "status": "in_progress",
+                "due_date": "2026-12-31",
+            },
+        )
+        task = Task.objects.get(title="Write spec")
+        self.assertEqual(response.status_code, 201)
+        data = response.json()
+        self.assertEqual(data.pop("created_at"), api_timestamp(task.created_at))
+        self.assertEqual(data.pop("updated_at"), api_timestamp(task.updated_at))
+        self.assertEqual(
+            data,
+            {
+                "id": task.pk,
+                "project_id": self.project.pk,
+                "title": "Write spec",
+                "description": "First draft",
+                "status": "in_progress",
+                "due_date": "2026-12-31",
+                "assignee": user_json(self.viewer),
+            },
+        )
+
+    def test_viewers_cannot_add_tasks(self):
+        self.login_as(self.viewer)
+        response = self.post(self.tasks_url(), {"title": "Spec"})
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(Task.objects.exists())
+
+    def test_rejects_a_task_assigned_outside_the_project(self):
+        self.login_as(self.member)
+        response = self.post(
+            self.tasks_url(), {"title": "Spec", "assignee_id": self.outsider.pk}
+        )
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json(),
+            {
+                "detail": [
+                    {
+                        "type": "value_error",
+                        "loc": ["body", "payload", "assignee_id"],
+                        "msg": "The assignee must be a member of the project.",
+                    }
+                ]
+            },
+        )
+
+    def test_rejects_an_invalid_task(self):
+        self.login_as(self.member)
+        response = self.post(self.tasks_url(), {"title": ""})
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"][0]["loc"], ["body", "payload", "title"]
+        )
+        self.assertFalse(Task.objects.exists())
