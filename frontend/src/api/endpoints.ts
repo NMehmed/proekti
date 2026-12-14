@@ -1,0 +1,49 @@
+import { request } from './client'
+import type {
+  Membership,
+  MembershipInput,
+  ProjectWithRole,
+  ProjectInput,
+  Task,
+  TaskInput,
+  User,
+} from './types'
+
+export const getCsrfToken = () =>
+  request<{ csrf_token: string }>('GET', '/api/auth/csrf')
+
+export const register = (payload: {
+  username: string
+  email: string
+  password: string
+}) => request<User>('POST', '/api/auth/register', payload)
+
+export const login = (payload: { username: string; password: string }) =>
+  request<User>('POST', '/api/auth/login', payload)
+
+export const logout = () => request<void>('POST', '/api/auth/logout')
+
+export const me = () => request<User>('GET', '/api/auth/me')
+
+export const listUsers = () => request<User[]>('GET', '/api/users')
+
+export const listProjects = () =>
+  request<ProjectWithRole[]>('GET', '/api/projects')
+
+export const createProject = (payload: ProjectInput) =>
+  request<ProjectWithRole>('POST', '/api/projects', payload)
+
+export const getProject = (projectId: number) =>
+  request<ProjectWithRole>('GET', `/api/projects/${projectId}`)
+
+export const listMembers = (projectId: number) =>
+  request<Membership[]>('GET', `/api/projects/${projectId}/members`)
+
+export const addMember = (projectId: number, payload: MembershipInput) =>
+  request<Membership>('POST', `/api/projects/${projectId}/members`, payload)
+
+export const listTasks = (projectId: number) =>
+  request<Task[]>('GET', `/api/projects/${projectId}/tasks`)
+
+export const createTask = (projectId: number, payload: TaskInput) =>
+  request<Task>('POST', `/api/projects/${projectId}/tasks`, payload)
