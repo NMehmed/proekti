@@ -1,6 +1,8 @@
+import time
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.test import Client, TestCase
+from django.core.cache import cache
+from django.test import Client, TestCase, override_settings
 
 from .models import Membership, Project, Task
 
@@ -21,10 +23,15 @@ def user_json(user):
         "email": user.email,
         "first_name": user.first_name,
         "last_name": user.last_name,
+        "is_project_lead": user.is_project_lead,
     }
 
 
 class AuthApiTests(TestCase):
+    def setUp(self):
+        # The failed-login counters live in the cache, which outlives a test.
+        cache.clear()
+
     def create_user(self, username="alice", **extra):
         return User.objects.create_user(username, password=PASSWORD, **extra)
 
@@ -57,6 +64,27 @@ class AuthApiTests(TestCase):
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.json(), user_json(alice))
         self.assertEqual(self.client.get("/api/auth/me").json(), user_json(alice))
+        # A profile and nothing more: rights are given by an administrator or a lead.
+        self.assertFalse(alice.is_project_lead)
+
+    def test_register_cannot_make_me_a_project_lead(self):
+        response = self.client.post(
+            "/api/auth/register",
+            {
+                "username": "alice",
+                "email": "alice@example.com",
+                "password": PASSWORD,
+                "is_project_lead": True,
+                "is_staff": True,
+                "is_superuser": True,
+            },
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 201)
+        alice = User.objects.get(username="alice")
+        self.assertFalse(alice.is_project_lead)
+        self.assertFalse(alice.is_staff)
+        self.assertFalse(alice.is_superuser)
 
     def test_register_rejects_a_weak_password(self):
         response = self.post_register(password="pass")
@@ -83,6 +111,35 @@ class AuthApiTests(TestCase):
         self.create_user(is_active=False)
         self.assertEqual(self.post_login().status_code, 401)
 
+    def test_locks_a_username_after_too_many_wrong_passwords(self):
+        self.create_user()
+        for _ in range(settings.LOGIN_FAILURE_LIMIT):
+            self.assertEqual(self.post_login(password="wrong-password").status_code, 401)
+        # The right password does not help while the username is locked.
+        response = self.post_login()
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(
+            response.json(),
+            {"detail": "Too many attempts. Try again in 15 minutes."},
+        )
+
+    def test_the_lock_ends_after_the_window(self):
+        self.create_user()
+        with override_settings(LOGIN_FAILURE_WINDOW=1):
+            for _ in range(settings.LOGIN_FAILURE_LIMIT):
+                self.post_login(password="wrong-password")
+            self.assertEqual(self.post_login().status_code, 429)
+            time.sleep(1.1)
+            self.assertEqual(self.post_login().status_code, 200)
+
+    def test_a_successful_login_forgets_the_wrong_passwords(self):
+        self.create_user()
+        for _ in range(settings.LOGIN_FAILURE_LIMIT - 1):
+            self.post_login(password="wrong-password")
+        self.assertEqual(self.post_login().status_code, 200)
+        # The count starts over, so one more wrong password is still allowed.
+        self.assertEqual(self.post_login(password="wrong-password").status_code, 401)
+
     def test_logout_ends_the_session(self):
         self.create_user()
         self.post_login()
@@ -97,7 +154,8 @@ class AuthApiTests(TestCase):
 
     def test_unsafe_requests_need_a_csrf_token(self):
         client = Client(enforce_csrf_checks=True)
-        self.create_user()
+        # A project lead, because only leads may create projects.
+        User.objects.create_user("alice", password=PASSWORD, is_project_lead=True)
         credentials = {"username": "alice", "password": PASSWORD}
 
         def post(url, payload, token=None):
@@ -119,13 +177,20 @@ class AuthApiTests(TestCase):
 
 class UserApiTests(TestCase):
     def test_lists_active_users(self):
-        alice = User.objects.create_user("alice", password=PASSWORD)
-        bob = User.objects.create_user("bob")
+        alice = User.objects.create_user(
+            "alice", "alice@example.com", password=PASSWORD
+        )
+        bob = User.objects.create_user("bob", "bob@example.com")
         User.objects.create_user("frank", is_active=False)
         self.client.login(username="alice", password=PASSWORD)
         response = self.client.get("/api/users")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), [user_json(alice), user_json(bob)])
+        # Anyone can register, so names and emails are not given out here;
+        # a lead finds the person by username.
+        self.assertEqual(
+            response.json(),
+            [{"id": alice.pk, "username": "alice"}, {"id": bob.pk, "username": "bob"}],
+        )
 
 
 class ProjectApiTests(TestCase):
@@ -135,7 +200,10 @@ class ProjectApiTests(TestCase):
         cls.admin = User.objects.create_user("bob", password=PASSWORD)
         cls.member = User.objects.create_user("carol", password=PASSWORD)
         cls.viewer = User.objects.create_user("dave", password=PASSWORD)
-        cls.outsider = User.objects.create_user("erin", password=PASSWORD)
+        # A project lead, which is how Zephyr came to be; not in Apollo.
+        cls.outsider = User.objects.create_user(
+            "erin", password=PASSWORD, is_project_lead=True
+        )
         cls.inactive = User.objects.create_user(
             "frank", password=PASSWORD, is_active=False
         )
@@ -169,6 +237,12 @@ class ProjectApiTests(TestCase):
                     [(project["name"], project["role"]) for project in response.json()],
                     expected,
                 )
+
+    def test_only_project_leads_can_create_a_project(self):
+        self.login_as(self.member)
+        response = self.post("/api/projects", {"name": "Artemis"})
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(Project.objects.filter(name="Artemis").exists())
 
     def test_creating_a_project_makes_me_its_owner(self):
         self.login_as(self.outsider)

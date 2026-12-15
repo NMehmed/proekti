@@ -48,13 +48,19 @@ export function ProjectsPage() {
             </Typography>
           )}
         </Box>
-        <Button
-          variant="contained"
-          startIcon={<Add />}
-          onClick={() => setCreating(true)}
-        >
-          {messages.projects.create}
-        </Button>
+        {user?.is_project_lead ? (
+          <Button
+            variant="contained"
+            startIcon={<Add />}
+            onClick={() => setCreating(true)}
+          >
+            {messages.projects.create}
+          </Button>
+        ) : (
+          <Typography color="text.secondary">
+            {messages.projects.leadsOnly}
+          </Typography>
+        )}
       </Box>
 
       {error && (
@@ -71,7 +77,11 @@ export function ProjectsPage() {
       )}
       {!projects && !error && <PageLoader />}
       {projects?.length === 0 && (
-        <Alert severity="info">{messages.projects.empty}</Alert>
+        <Alert severity="info">
+          {user?.is_project_lead
+            ? messages.projects.empty
+            : messages.projects.noneYet}
+        </Alert>
       )}
 
       <Box

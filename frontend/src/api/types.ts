@@ -8,6 +8,13 @@ export interface User {
   email: string
   first_name: string
   last_name: string
+  is_project_lead: boolean
+}
+
+// A user as offered for adding to a project; outside one, only the name is public.
+export interface UserOption {
+  id: number
+  username: string
 }
 
 export interface Project {

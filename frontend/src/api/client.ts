@@ -98,6 +98,8 @@ export function errorMessage(error: unknown): string {
       : messages.common.forbidden
   }
   if (error.status === 404) return messages.common.notFound
+  // The server locks a username after too many wrong passwords.
+  if (error.status === 429) return messages.common.tooManyAttempts
   return error.detail
 }
 

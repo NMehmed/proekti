@@ -7,6 +7,7 @@ import type {
   Task,
   TaskInput,
   User,
+  UserOption,
 } from './types'
 
 export const getCsrfToken = () =>
@@ -25,7 +26,7 @@ export const logout = () => request<void>('POST', '/api/auth/logout')
 
 export const me = () => request<User>('GET', '/api/auth/me')
 
-export const listUsers = () => request<User[]>('GET', '/api/users')
+export const listUsers = () => request<UserOption[]>('GET', '/api/users')
 
 export const listProjects = () =>
   request<ProjectWithRole[]>('GET', '/api/projects')

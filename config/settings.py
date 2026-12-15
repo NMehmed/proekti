@@ -107,6 +107,10 @@ AUTH_PASSWORD_VALIDATORS = [
     },
 ]
 
+# Wrong passwords: after this many, the username cannot log in for this many seconds.
+LOGIN_FAILURE_LIMIT = 5
+LOGIN_FAILURE_WINDOW = 15 * 60
+
 
 # Internationalization
 # https://docs.djangoproject.com/en/6.1/topics/i18n/
