@@ -5,3 +5,4 @@ db.sqlite3
 .env
 .idea/
 old_settings.txt
+.zcode/

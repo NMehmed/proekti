@@ -1,0 +1,60 @@
+// Mirrors the schemas in core/schemas.py on the Django side.
+export type Role = 'owner' | 'admin' | 'member' | 'viewer'
+export type TaskStatus = 'todo' | 'in_progress' | 'done'
+
+export interface User {
+  id: number
+  username: string
+  email: string
+  first_name: string
+  last_name: string
+}
+
+export interface Project {
+  id: number
+  name: string
+  description: string
+  created_at: string
+}
+
+// A project together with the role of the user who is looking at it.
+export interface ProjectWithRole extends Project {
+  role: Role
+}
+
+export interface Membership {
+  id: number
+  user: User
+  project_id: number
+  role: Role
+}
+
+export interface Task {
+  id: number
+  project_id: number
+  title: string
+  description: string
+  status: TaskStatus
+  due_date: string | null
+  assignee: User | null
+  created_at: string
+  updated_at: string
+}
+
+export interface ProjectInput {
+  name: string
+  description: string
+}
+
+export interface MembershipInput {
+  user_id: number
+  role: Role
+}
+
+export interface TaskInput {
+  title: string
+  description: string
+  assignee_id: number | null
+  status: TaskStatus
+  due_date: string | null
+}

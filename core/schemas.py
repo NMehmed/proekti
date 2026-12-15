@@ -32,6 +32,15 @@ class UserOut(Schema):
     last_name: str
 
 
+class CsrfOut(Schema):
+    csrf_token: str
+
+
+class LoginIn(Schema):
+    username: str
+    password: str
+
+
 class ProjectIn(Schema):
     name: str = Field(min_length=1, max_length=200)
     description: str = ""
@@ -42,6 +51,12 @@ class ProjectOut(Schema):
     name: str
     description: str
     created_at: datetime
+
+
+class ProjectWithRoleOut(ProjectOut):
+    """A project as one member sees it, with that member's role."""
+
+    role: Membership.Role
 
 
 class MembershipIn(Schema):
