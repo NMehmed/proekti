@@ -8,7 +8,7 @@ from ninja.errors import HttpError
 from ninja.security import django_auth
 from ninja.utils import check_csrf
 
-from . import schemas
+from . import login_attempts, schemas
 from .models import Membership, Project, Task
 
 User = get_user_model()
@@ -88,11 +88,15 @@ def register(request, payload: schemas.UserCreateIn):
 @auth_router.post("/login", response=schemas.UserOut, auth=None)
 def user_login(request, payload: schemas.LoginIn):
     require_csrf_token(request)
+    if login_attempts.is_blocked(payload.username):
+        raise HttpError(429, login_attempts.blocked_message())
     user = authenticate(
         request, username=payload.username, password=payload.password
     )
     if user is None:
+        login_attempts.count_failure(payload.username)
         raise HttpError(401, "Incorrect username or password.")
+    login_attempts.forget(payload.username)
     login(request, user)
     return user
 
@@ -108,8 +112,9 @@ def current_user(request):
     return request.auth
 
 
-@users_router.get("", response=list[schemas.UserOut])
+@users_router.get("", response=list[schemas.UserOptionOut])
 def list_users(request):
+    # Names and emails stay private: anyone can register and reach this list.
     return User.objects.filter(is_active=True).order_by("username")
 
 
@@ -124,6 +129,8 @@ def list_projects(request):
 
 @projects_router.post("", response={201: schemas.ProjectWithRoleOut})
 def create_project(request, payload: schemas.ProjectIn):
+    if not request.auth.is_project_lead:
+        raise HttpError(403, "Only project leads can create projects.")
     # Project.save() makes the creator the owner.
     project = Project.objects.create(**payload.model_dump(), created_by=request.auth)
     return 201, project_with_role(project, Membership.Role.OWNER)

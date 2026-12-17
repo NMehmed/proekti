@@ -88,9 +88,11 @@ class SchemaTests(TestCase):
                 "email": "carol@example.com",
                 "first_name": "",
                 "last_name": "",
+                "is_project_lead": False,
             },
         )
         self.assertTrue(carol.check_password("correct-horse-battery"))
+        self.assertFalse(carol.is_project_lead)
 
     def test_weak_password_is_rejected(self):
         response = client.post(
@@ -128,6 +130,7 @@ class SchemaTests(TestCase):
                     "email": "",
                     "first_name": "",
                     "last_name": "",
+                    "is_project_lead": False,
                 },
                 "project_id": self.project.pk,
                 "role": "admin",
@@ -163,6 +166,7 @@ class SchemaTests(TestCase):
                         "email": "alice@example.com",
                         "first_name": "",
                         "last_name": "",
+                        "is_project_lead": False,
                     },
                     "project_id": self.project.pk,
                     "role": "admin",
@@ -197,6 +201,7 @@ class SchemaTests(TestCase):
                     "email": "alice@example.com",
                     "first_name": "",
                     "last_name": "",
+                    "is_project_lead": False,
                 },
                 "created_at": api_timestamp(task.created_at),
                 "updated_at": api_timestamp(task.updated_at),
@@ -256,3 +261,31 @@ class SchemaTests(TestCase):
         self.bob.delete()
         task.refresh_from_db()
         self.assertIsNone(task.assignee)
+
+
+class UserAdminTests(TestCase):
+    """The Django admin is where an administrator marks project leads."""
+
+    def test_an_administrator_marks_a_project_lead(self):
+        alice = User.objects.create_user("alice")
+        User.objects.create_superuser("root", password="correct-password")
+        self.client.login(username="root", password="correct-password")
+        page = self.client.get(f"/admin/core/user/{alice.pk}/change/")
+        self.assertContains(page, 'name="is_project_lead"')
+
+        response = self.client.post(
+            f"/admin/core/user/{alice.pk}/change/",
+            {
+                "username": "alice",
+                "first_name": "",
+                "last_name": "",
+                "email": "",
+                "is_project_lead": "on",
+                "is_active": "on",
+                "date_joined_0": "2026-12-15",
+                "date_joined_1": "10:00:00",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        alice.refresh_from_db()
+        self.assertTrue(alice.is_project_lead)

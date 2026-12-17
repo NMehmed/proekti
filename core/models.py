@@ -9,6 +9,9 @@ from django.dispatch import receiver
 class User(AbstractUser):
     """User profile. Carries the project memberships and assigned tasks."""
 
+    # Given by an administrator; only project leads may create projects.
+    is_project_lead = models.BooleanField(default=False)
+
 
 class Project(models.Model):
     name = models.CharField(max_length=200)

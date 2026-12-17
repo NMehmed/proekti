@@ -30,6 +30,14 @@ class UserOut(Schema):
     email: str
     first_name: str
     last_name: str
+    is_project_lead: bool
+
+
+class UserOptionOut(Schema):
+    """A user as offered for adding to a project: names and emails stay private."""
+
+    id: int
+    username: str
 
 
 class CsrfOut(Schema):
