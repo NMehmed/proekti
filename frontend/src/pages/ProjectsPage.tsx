@@ -17,6 +17,8 @@ import { useAuth } from '../auth/authContext'
 import { ProjectCreateDialog } from '../components/ProjectCreateDialog'
 import { RoleChip } from '../components/RoleChip'
 import { PageLoader } from '../components/PageLoader'
+import { ProjectProgress } from '../components/ProjectProgress'
+import { ProjectStatusChips } from '../components/ProjectStatusChips'
 import { formatDateTime } from '../format'
 import { fill, messages } from '../messages'
 
@@ -103,10 +105,14 @@ export function ProjectsPage() {
               sx={{ height: '100%' }}
             >
               <CardContent>
-                <Stack spacing={1.5} sx={{ minHeight: 132 }}>
+                <Stack spacing={1.5} sx={{ minHeight: 212 }}>
                   <Typography variant="h6" component="h2" noWrap>
                     {project.name}
                   </Typography>
+                  <ProjectStatusChips
+                    status={project.status}
+                    isOverdue={project.is_overdue}
+                  />
                   <Typography
                     color="text.secondary"
                     sx={{
@@ -119,18 +125,24 @@ export function ProjectsPage() {
                   >
                     {project.description}
                   </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    {project.lead
+                      ? fill(messages.projects.lead, { name: project.lead.username })
+                      : messages.projects.noLead}
+                  </Typography>
                   <Stack
                     direction="row"
                     spacing={1}
                     sx={{ alignItems: 'center', flexWrap: 'wrap', rowGap: 0.5 }}
                   >
-                    <RoleChip role={project.role} />
+                    {project.role !== null && <RoleChip role={project.role} />}
                     <Typography variant="caption" color="text.secondary">
                       {fill(messages.projects.createdOn, {
                         date: formatDateTime(project.created_at),
                       })}
                     </Typography>
                   </Stack>
+                  <ProjectProgress progress={project.progress} />
                 </Stack>
               </CardContent>
             </CardActionArea>
