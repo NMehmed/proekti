@@ -17,6 +17,8 @@ import { useAuth } from '../auth/authContext'
 import { ProjectCreateDialog } from '../components/ProjectCreateDialog'
 import { RoleChip } from '../components/RoleChip'
 import { PageLoader } from '../components/PageLoader'
+import { ProjectProgress } from '../components/ProjectProgress'
+import { ProjectStatusChips } from '../components/ProjectStatusChips'
 import { formatDateTime } from '../format'
 import { fill, messages } from '../messages'
 
@@ -103,10 +105,14 @@ export function ProjectsPage() {
               sx={{ height: '100%' }}
             >
               <CardContent>
-                <Stack spacing={1.5} sx={{ minHeight: 132 }}>
+                <Stack spacing={1.5} sx={{ minHeight: 212 }}>
                   <Typography variant="h6" component="h2" noWrap>
                     {project.name}
                   </Typography>
+                  <ProjectStatusChips
+                    status={project.status}
+                    isOverdue={project.is_overdue}
+                  />
                   <Typography
                     color="text.secondary"
                     sx={{
@@ -136,6 +142,7 @@ export function ProjectsPage() {
                       })}
                     </Typography>
                   </Stack>
+                  <ProjectProgress progress={project.progress} />
                 </Stack>
               </CardContent>
             </CardActionArea>

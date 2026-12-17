@@ -1,6 +1,7 @@
 // Mirrors the schemas in core/schemas.py on the Django side.
 export type Role = 'owner' | 'admin' | 'member' | 'viewer'
 export type TaskStatus = 'todo' | 'in_progress' | 'done'
+export type ProjectStatus = 'active' | 'paused' | 'finished'
 
 export interface User {
   id: number
@@ -23,6 +24,9 @@ export interface Project {
   description: string
   // Every project has a deadline.
   due_date: string
+  status: ProjectStatus
+  // The deadline has passed and the project is not finished.
+  is_overdue: boolean
   created_at: string
 }
 
@@ -32,6 +36,8 @@ export interface ProjectWithRole extends Project {
   role: Role | null
   // The project's lead.
   lead: UserOption | null
+  // The share of the project's tasks that are finished, in whole percent.
+  progress: number
 }
 
 export interface Membership {
@@ -57,6 +63,10 @@ export interface ProjectInput {
   name: string
   description: string
   due_date: string
+}
+
+export interface ProjectStatusInput {
+  status: ProjectStatus
 }
 
 export interface MembershipInput {
