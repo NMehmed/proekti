@@ -1,3 +1,4 @@
+from datetime import date, timedelta
 from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model
 from django.core.exceptions import ValidationError
@@ -9,6 +10,8 @@ from .models import Membership, Project, Task
 User = get_user_model()
 
 PASSWORD = "correct-horse-battery"
+# Every project has a deadline; each one sets its own.
+DUE = date.today() + timedelta(days=30)
 
 
 class UserAuthenticationTests(TestCase):
@@ -45,28 +48,28 @@ class ProjectOwnershipTests(TestCase):
         self.creator = User.objects.create_user("alice")
 
     def test_creator_becomes_the_owner_of_a_new_project(self):
-        project = Project.objects.create(name="Apollo", created_by=self.creator)
+        project = Project.objects.create(name="Apollo", created_by=self.creator, due_date=DUE)
         membership = project.memberships.get(user=self.creator)
         self.assertEqual(membership.role, Membership.Role.OWNER)
 
     def test_project_without_a_creator_starts_without_members(self):
-        project = Project.objects.create(name="Apollo")
+        project = Project.objects.create(name="Apollo", due_date=DUE)
         self.assertFalse(project.memberships.exists())
 
     def test_later_saves_do_not_add_memberships(self):
-        project = Project.objects.create(name="Apollo", created_by=self.creator)
+        project = Project.objects.create(name="Apollo", created_by=self.creator, due_date=DUE)
         project.name = "Artemis"
         project.save()
         self.assertEqual(project.memberships.count(), 1)
 
     def test_deleting_the_creator_keeps_the_project(self):
-        project = Project.objects.create(name="Apollo", created_by=self.creator)
+        project = Project.objects.create(name="Apollo", created_by=self.creator, due_date=DUE)
         self.creator.delete()
         project.refresh_from_db()
         self.assertIsNone(project.created_by)
 
     def test_deleting_a_project_removes_its_memberships_and_tasks(self):
-        project = Project.objects.create(name="Apollo", created_by=self.creator)
+        project = Project.objects.create(name="Apollo", created_by=self.creator, due_date=DUE)
         Task.objects.create(project=project, title="Spec", assignee=self.creator)
         project.delete()
         self.assertFalse(Membership.objects.exists())
@@ -77,7 +80,7 @@ class TaskAssignmentTests(TestCase):
     def setUp(self):
         self.member = User.objects.create_user("alice")
         self.outsider = User.objects.create_user("bob")
-        self.project = Project.objects.create(name="Apollo")
+        self.project = Project.objects.create(name="Apollo", due_date=DUE)
         self.project.memberships.create(user=self.member)
 
     def test_task_can_be_assigned_to_a_member_or_left_unassigned(self):
@@ -113,7 +116,7 @@ class TaskAssignmentTests(TestCase):
         self.assertEqual(list(caught.exception.message_dict), ["assignee"])
 
     def test_removing_a_member_unassigns_their_tasks_in_that_project_only(self):
-        other = Project.objects.create(name="Zephyr")
+        other = Project.objects.create(name="Zephyr", due_date=DUE)
         other.memberships.create(user=self.member)
         here = Task.objects.create(
             project=self.project, title="Spec", assignee=self.member
@@ -194,7 +197,7 @@ class RolePermissionTests(TestCase):
 class DbConstraintTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user("alice")
-        self.project = Project.objects.create(name="Apollo")
+        self.project = Project.objects.create(name="Apollo", due_date=DUE)
         self.membership = self.project.memberships.create(user=self.user)
         self.task = Task.objects.create(project=self.project, title="Spec")
 
@@ -208,6 +211,10 @@ class DbConstraintTests(TestCase):
                     c for c in model._meta.constraints if c.name == constraint_name
                 )
                 self.assertEqual(constraint.condition.children[0][1], choices)
+
+    def test_database_rejects_a_project_without_a_due_date(self):
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Project.objects.filter(pk=self.project.pk).update(due_date=None)
 
     def test_database_rejects_unknown_roles(self):
         with self.assertRaises(IntegrityError), transaction.atomic():

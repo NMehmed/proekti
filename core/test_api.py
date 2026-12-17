@@ -1,14 +1,18 @@
 import time
+from datetime import date, timedelta
+from unittest import mock
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
-from django.test import Client, TestCase, override_settings
+from django.test import Client, TestCase
 
 from .models import Membership, Project, Task
 
 User = get_user_model()
 
 PASSWORD = "correct-horse-battery"
+# Every project has a deadline; each one sets its own.
+DUE = date.today() + timedelta(days=30)
 
 
 def api_timestamp(value):
@@ -125,11 +129,13 @@ class AuthApiTests(TestCase):
 
     def test_the_lock_ends_after_the_window(self):
         self.create_user()
-        with override_settings(LOGIN_FAILURE_WINDOW=1):
-            for _ in range(settings.LOGIN_FAILURE_LIMIT):
-                self.post_login(password="wrong-password")
-            self.assertEqual(self.post_login().status_code, 429)
-            time.sleep(1.1)
+        for _ in range(settings.LOGIN_FAILURE_LIMIT):
+            self.post_login(password="wrong-password")
+        self.assertEqual(self.post_login().status_code, 429)
+        # Past the window the lock is over: the clock of the cache is moved on,
+        # so the test does not depend on how fast the machine is.
+        later = time.time() + settings.LOGIN_FAILURE_WINDOW + 1
+        with mock.patch("time.time", return_value=later):
             self.assertEqual(self.post_login().status_code, 200)
 
     def test_a_successful_login_forgets_the_wrong_passwords(self):
@@ -170,8 +176,10 @@ class AuthApiTests(TestCase):
             post("/api/auth/login", credentials, fresh_token()).status_code, 200
         )
         # login() rotates the CSRF token, so a new one is needed afterwards.
-        self.assertEqual(post("/api/projects", {"name": "Apollo"}).status_code, 403)
-        response = post("/api/projects", {"name": "Apollo"}, fresh_token())
+        self.assertEqual(post("/api/projects", {"name": "Apollo", "due_date": DUE.isoformat()}).status_code, 403)
+        response = post(
+            "/api/projects", {"name": "Apollo", "due_date": DUE.isoformat()}, fresh_token()
+        )
         self.assertEqual(response.status_code, 201)
 
 
@@ -207,11 +215,15 @@ class ProjectApiTests(TestCase):
         cls.inactive = User.objects.create_user(
             "frank", password=PASSWORD, is_active=False
         )
-        cls.project = Project.objects.create(name="Apollo", created_by=cls.owner)
+        cls.project = Project.objects.create(
+            name="Apollo", created_by=cls.owner, due_date=DUE
+        )
         cls.project.memberships.create(user=cls.admin, role=Membership.Role.ADMIN)
         cls.project.memberships.create(user=cls.member)
         cls.project.memberships.create(user=cls.viewer, role=Membership.Role.VIEWER)
-        cls.other = Project.objects.create(name="Zephyr", created_by=cls.outsider)
+        cls.other = Project.objects.create(
+            name="Zephyr", created_by=cls.outsider, due_date=DUE
+        )
 
     def login_as(self, user):
         self.client.login(username=user.username, password=PASSWORD)
@@ -240,14 +252,38 @@ class ProjectApiTests(TestCase):
 
     def test_only_project_leads_can_create_a_project(self):
         self.login_as(self.member)
-        response = self.post("/api/projects", {"name": "Artemis"})
+        response = self.post(
+            "/api/projects", {"name": "Artemis", "due_date": DUE.isoformat()}
+        )
         self.assertEqual(response.status_code, 403)
+        self.assertFalse(Project.objects.filter(name="Artemis").exists())
+
+    def test_rejects_a_project_without_a_due_date(self):
+        self.login_as(self.outsider)
+        response = self.post("/api/projects", {"name": "Artemis"})
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"][0]["loc"], ["body", "payload", "due_date"]
+        )
+        self.assertFalse(Project.objects.filter(name="Artemis").exists())
+
+    def test_rejects_a_due_date_in_the_past(self):
+        self.login_as(self.outsider)
+        yesterday = (date.today() - timedelta(days=1)).isoformat()
+        response = self.post(
+            "/api/projects", {"name": "Artemis", "due_date": yesterday}
+        )
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"][0]["loc"], ["body", "payload", "due_date"]
+        )
         self.assertFalse(Project.objects.filter(name="Artemis").exists())
 
     def test_creating_a_project_makes_me_its_owner(self):
         self.login_as(self.outsider)
         response = self.post(
-            "/api/projects", {"name": "Artemis", "description": "Moon base"}
+            "/api/projects",
+            {"name": "Artemis", "description": "Moon base", "due_date": DUE.isoformat()},
         )
         artemis = Project.objects.get(name="Artemis")
         self.assertEqual(response.status_code, 201)
@@ -259,6 +295,7 @@ class ProjectApiTests(TestCase):
                 "id": artemis.pk,
                 "name": "Artemis",
                 "description": "Moon base",
+                "due_date": DUE.isoformat(),
                 "role": "owner",
             },
         )

@@ -1,3 +1,4 @@
+from datetime import date, timedelta
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
 from django.test import TestCase
@@ -8,6 +9,9 @@ from . import schemas
 from .models import Membership, Project, Task
 
 User = get_user_model()
+
+# Every project has a deadline; each one sets its own.
+DUE = date.today() + timedelta(days=30)
 
 # Throwaway endpoints that push every schema through Ninja's request parsing
 # and response rendering. This is not the real API.
@@ -24,7 +28,7 @@ def create_user(request, payload: schemas.UserCreateIn):
 @router.post("/projects", response={201: schemas.ProjectOut})
 def create_project(request, payload: schemas.ProjectIn):
     return 201, Project.objects.create(
-        name=payload.name, description=payload.description
+        name=payload.name, description=payload.description, due_date=payload.due_date
     )
 
 
@@ -63,7 +67,7 @@ class SchemaTests(TestCase):
     def setUpTestData(cls):
         cls.alice = User.objects.create_user("alice", "alice@example.com")
         cls.bob = User.objects.create_user("bob")
-        cls.project = Project.objects.create(name="Apollo")
+        cls.project = Project.objects.create(name="Apollo", due_date=DUE)
         cls.project.memberships.create(user=cls.alice, role=Membership.Role.ADMIN)
 
     def post_task(self, payload):
@@ -103,14 +107,21 @@ class SchemaTests(TestCase):
 
     def test_project_round_trip(self):
         response = client.post(
-            "/projects", json={"name": "Zephyr", "description": "Skunkworks"}
+            "/projects",
+            json={"name": "Zephyr", "description": "Skunkworks", "due_date": DUE.isoformat()},
         )
         zephyr = Project.objects.get(name="Zephyr")
         self.assertEqual(response.status_code, 201)
         data = response.json()
         created_at = data.pop("created_at")
         self.assertEqual(
-            data, {"id": zephyr.pk, "name": "Zephyr", "description": "Skunkworks"}
+            data,
+            {
+                "id": zephyr.pk,
+                "name": "Zephyr",
+                "description": "Skunkworks",
+                "due_date": DUE.isoformat(),
+            },
         )
         self.assertEqual(created_at, api_timestamp(zephyr.created_at))
 
