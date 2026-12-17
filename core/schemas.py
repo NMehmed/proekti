@@ -72,9 +72,13 @@ class ProjectOut(Schema):
 
 
 class ProjectWithRoleOut(ProjectOut):
-    """A project as one member sees it, with that member's role."""
+    """A project as one user sees it: their role in it and the project's lead.
 
-    role: Membership.Role
+    The role is None for a lead who is allowed to look into the project but is not in it.
+    """
+
+    role: Membership.Role | None
+    lead: UserOptionOut | None
 
 
 class MembershipIn(Schema):
