@@ -5,7 +5,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from ninja import Field, Schema
 from pydantic import field_validator
 
-from .models import Membership, Task
+from .models import Membership, Project, Task
 
 
 class UserCreateIn(Schema):
@@ -68,13 +68,27 @@ class ProjectOut(Schema):
     name: str
     description: str
     due_date: date
+    status: Project.Status
+    is_overdue: bool
     created_at: datetime
 
 
-class ProjectWithRoleOut(ProjectOut):
-    """A project as one member sees it, with that member's role."""
+class ProjectUpdateIn(Schema):
+    """What the project lead may change of a project; today only its status."""
 
-    role: Membership.Role
+    status: Project.Status
+
+
+class ProjectWithRoleOut(ProjectOut):
+    """A project as one user sees it: their role in it and the project's lead.
+
+    The role is None for a lead who is allowed to look into the project but is not in it.
+    """
+
+    role: Membership.Role | None
+    lead: UserOptionOut | None
+    # The share of the project's tasks that are finished, in whole percent.
+    progress: int
 
 
 class MembershipIn(Schema):
