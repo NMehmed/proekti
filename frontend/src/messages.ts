@@ -46,6 +46,16 @@ export const messages = {
     status: 'Статус',
     overdue: 'Просрочен',
     progress: 'Изпълнение: {percent}%',
+    filterLabel: 'Филтър',
+    // The filters of the list, named in the plural; "overdue" cuts across the statuses.
+    filters: {
+      all: 'Всички',
+      active: 'Активни',
+      finished: 'Завършени',
+      paused: 'На пауза',
+      overdue: 'Просрочени',
+    },
+    noneInFilter: 'Няма проекти в тази група.',
   },
   members: {
     title: 'Членове',
