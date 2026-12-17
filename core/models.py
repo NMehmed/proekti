@@ -16,6 +16,8 @@ class User(AbstractUser):
 class Project(models.Model):
     name = models.CharField(max_length=200)
     description = models.TextField(blank=True)
+    # Required: every project has a deadline, and each project sets its own.
+    due_date = models.DateField()
     members = models.ManyToManyField(
         settings.AUTH_USER_MODEL, through="Membership", related_name="projects"
     )

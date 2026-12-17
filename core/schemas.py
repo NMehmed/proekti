@@ -52,12 +52,22 @@ class LoginIn(Schema):
 class ProjectIn(Schema):
     name: str = Field(min_length=1, max_length=200)
     description: str = ""
+    due_date: date
+
+    @field_validator("due_date")
+    @classmethod
+    def check_due_date(cls, value: date) -> date:
+        # A new project cannot already be overdue.
+        if value < date.today():
+            raise ValueError("The due date cannot be in the past.")
+        return value
 
 
 class ProjectOut(Schema):
     id: int
     name: str
     description: str
+    due_date: date
     created_at: datetime
 
 

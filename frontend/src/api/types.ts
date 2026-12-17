@@ -21,6 +21,8 @@ export interface Project {
   id: number
   name: string
   description: string
+  // Every project has a deadline.
+  due_date: string
   created_at: string
 }
 
@@ -51,6 +53,7 @@ export interface Task {
 export interface ProjectInput {
   name: string
   description: string
+  due_date: string
 }
 
 export interface MembershipInput {

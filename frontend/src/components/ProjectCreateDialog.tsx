@@ -28,6 +28,7 @@ export function ProjectCreateDialog({
 }: ProjectCreateDialogProps) {
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
+  const [dueDate, setDueDate] = useState('')
   const [message, setMessage] = useState('')
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [submitting, setSubmitting] = useState(false)
@@ -35,6 +36,7 @@ export function ProjectCreateDialog({
   function reset() {
     setName('')
     setDescription('')
+    setDueDate('')
     setMessage('')
     setFieldErrors({})
     setSubmitting(false)
@@ -51,7 +53,7 @@ export function ProjectCreateDialog({
     setMessage('')
     setFieldErrors({})
     try {
-      onCreated(await api.createProject({ name, description }))
+      onCreated(await api.createProject({ name, description, due_date: dueDate }))
     } catch (reason) {
       const failure = describeFailure(reason)
       setMessage(failure.message)
@@ -84,6 +86,17 @@ export function ProjectCreateDialog({
               multiline
               minRows={3}
               fullWidth
+            />
+            <TextField
+              type="date"
+              label={messages.projects.dueDate}
+              value={dueDate}
+              onChange={(event) => setDueDate(event.target.value)}
+              required
+              fullWidth
+              error={Boolean(fieldErrors.due_date)}
+              helperText={fieldErrors.due_date}
+              slotProps={{ inputLabel: { shrink: true } }}
             />
           </Stack>
         </DialogContent>

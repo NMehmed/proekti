@@ -29,7 +29,7 @@ import { RoleChip } from '../components/RoleChip'
 import { StatusChip } from '../components/StatusChip'
 import { TaskCreateDialog } from '../components/TaskCreateDialog'
 import { formatDate } from '../format'
-import { messages } from '../messages'
+import { fill, messages } from '../messages'
 
 function displayName(user: User, currentUser: User | null): string {
   return currentUser?.id === user.id
@@ -92,6 +92,11 @@ export function ProjectPage() {
                 {project.description}
               </Typography>
             )}
+            <Typography color="text.secondary" sx={{ mt: 0.5 }}>
+              {fill(messages.projects.dueOn, {
+                date: formatDate(project.due_date),
+              })}
+            </Typography>
           </>
         )}
       </Box>
