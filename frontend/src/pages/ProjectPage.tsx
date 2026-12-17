@@ -19,8 +19,10 @@ import {
 } from '@mui/material'
 import Add from '@mui/icons-material/Add'
 import ArrowBack from '@mui/icons-material/ArrowBack'
+import Delete from '@mui/icons-material/Delete'
+import Edit from '@mui/icons-material/Edit'
 import PersonAdd from '@mui/icons-material/PersonAdd'
-import { Link as RouterLink, useParams } from 'react-router-dom'
+import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom'
 import * as api from '../api/endpoints'
 import { errorMessage } from '../api/client'
 import type { ProjectStatus, User } from '../api/types'
@@ -28,6 +30,8 @@ import { useLoad } from '../api/useLoad'
 import { useAuth } from '../auth/authContext'
 import { MemberAddDialog } from '../components/MemberAddDialog'
 import { PageLoader } from '../components/PageLoader'
+import { ProjectDeleteDialog } from '../components/ProjectDeleteDialog'
+import { ProjectEditDialog } from '../components/ProjectEditDialog'
 import { ProjectProgress } from '../components/ProjectProgress'
 import { ProjectStatusChips } from '../components/ProjectStatusChips'
 import { RoleChip } from '../components/RoleChip'
@@ -47,11 +51,14 @@ function displayName(user: User, currentUser: User | null): string {
 export function ProjectPage() {
   const { projectId } = useParams()
   const { user } = useAuth()
+  const navigate = useNavigate()
   const id = Number(projectId)
   const [addingMember, setAddingMember] = useState(false)
   const [creatingTask, setCreatingTask] = useState(false)
   const [savingStatus, setSavingStatus] = useState(false)
   const [statusError, setStatusError] = useState('')
+  const [editing, setEditing] = useState(false)
+  const [deleting, setDeleting] = useState(false)
 
   const loadProject = useCallback(
     () =>
@@ -73,8 +80,8 @@ export function ProjectPage() {
     project !== undefined &&
     project.role !== null &&
     project.role !== 'viewer'
-  // Only the project's own lead changes its status.
-  const canChangeStatus = project?.role === 'owner'
+  // Only the project's own lead changes or deletes it.
+  const ownsProject = project?.role === 'owner'
 
   async function changeStatus(status: ProjectStatus) {
     setSavingStatus(true)
@@ -115,24 +122,40 @@ export function ProjectPage() {
                 status={project.status}
                 isOverdue={project.is_overdue}
               />
-              {canChangeStatus && (
-                <TextField
-                  select
-                  size="small"
-                  label={messages.projects.status}
-                  value={project.status}
-                  onChange={(event) =>
-                    changeStatus(event.target.value as ProjectStatus)
-                  }
-                  disabled={savingStatus}
-                  sx={{ ml: 'auto', minWidth: 160 }}
+              {ownsProject && (
+                <Stack
+                  direction="row"
+                  spacing={1.5}
+                  sx={{ ml: 'auto', alignItems: 'center', flexWrap: 'wrap' }}
                 >
-                  {projectStatuses.map((status) => (
-                    <MenuItem key={status} value={status}>
-                      {messages.projectStatuses[status]}
-                    </MenuItem>
-                  ))}
-                </TextField>
+                  <TextField
+                    select
+                    size="small"
+                    label={messages.projects.status}
+                    value={project.status}
+                    onChange={(event) =>
+                      changeStatus(event.target.value as ProjectStatus)
+                    }
+                    disabled={savingStatus}
+                    sx={{ minWidth: 160 }}
+                  >
+                    {projectStatuses.map((status) => (
+                      <MenuItem key={status} value={status}>
+                        {messages.projectStatuses[status]}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                  <Button startIcon={<Edit />} onClick={() => setEditing(true)}>
+                    {messages.projects.edit}
+                  </Button>
+                  <Button
+                    color="error"
+                    startIcon={<Delete />}
+                    onClick={() => setDeleting(true)}
+                  >
+                    {messages.projects.delete}
+                  </Button>
+                </Stack>
               )}
             </Stack>
             <Typography color="text.secondary" sx={{ mt: 0.5 }}>
@@ -293,6 +316,20 @@ export function ProjectPage() {
         onClose={() => setCreatingTask(false)}
         onCreated={reload}
       />
+      {editing && project && (
+        <ProjectEditDialog
+          project={project}
+          onClose={() => setEditing(false)}
+          onSaved={reload}
+        />
+      )}
+      {deleting && project && (
+        <ProjectDeleteDialog
+          project={project}
+          onClose={() => setDeleting(false)}
+          onDeleted={() => navigate('/')}
+        />
+      )}
     </Stack>
   )
 }

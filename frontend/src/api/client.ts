@@ -54,7 +54,7 @@ function toApiError(status: number, data: unknown): ApiError {
 }
 
 export async function request<T>(
-  method: 'GET' | 'POST' | 'PATCH',
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
   url: string,
   body?: unknown,
 ): Promise<T> {

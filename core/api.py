@@ -1,3 +1,5 @@
+from datetime import date
+
 from django.contrib.auth import authenticate, get_user_model, login, logout
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
@@ -216,14 +218,36 @@ def update_project(request, project_id: int, payload: schemas.ProjectUpdateIn):
     if membership.role != Membership.Role.OWNER:
         raise HttpError(403, "Only the project lead can change the project.")
     project = membership.project
-    project.status = payload.status
-    project.save(update_fields=["status"])
+    changes = payload.model_dump(exclude_none=True)
+    # A deadline that has already passed may stay, but cannot be chosen anew.
+    if (
+        "due_date" in changes
+        and changes["due_date"] != project.due_date
+        and changes["due_date"] < date.today()
+    ):
+        raise DjangoValidationError(
+            {"due_date": ["The due date cannot be in the past."]}
+        )
+    if changes:
+        for field, value in changes.items():
+            setattr(project, field, value)
+        project.save(update_fields=list(changes))
     return project_with_role(
         project,
         membership.role,
         project_leads([project.pk]).get(project.pk),
         project_progress([project.pk]).get(project.pk, 0),
     )
+
+
+@projects_router.delete("/{project_id}", response={204: None})
+def delete_project(request, project_id: int):
+    membership = membership_or_404(request, project_id)
+    if not membership.has_perm(Membership.Permission.DELETE_PROJECT):
+        raise HttpError(403, "Only the project lead can delete the project.")
+    # Tasks and memberships go with the project; the people stay.
+    membership.project.delete()
+    return 204, None
 
 
 @projects_router.get("/{project_id}/members", response=list[schemas.MembershipOut])

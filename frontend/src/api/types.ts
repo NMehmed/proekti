@@ -69,6 +69,13 @@ export interface ProjectStatusInput {
   status: ProjectStatus
 }
 
+// The details of a project, as its lead changes them.
+export interface ProjectDetailsInput {
+  name: string
+  description: string
+  due_date: string
+}
+
 export interface MembershipInput {
   user_id: number
   role: Role

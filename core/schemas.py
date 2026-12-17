@@ -74,9 +74,12 @@ class ProjectOut(Schema):
 
 
 class ProjectUpdateIn(Schema):
-    """What the project lead may change of a project; today only its status."""
+    """What the project lead may change of a project; each field is optional."""
 
-    status: Project.Status
+    status: Project.Status | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = None
+    due_date: date | None = None
 
 
 class ProjectWithRoleOut(ProjectOut):
