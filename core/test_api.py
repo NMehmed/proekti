@@ -212,6 +212,8 @@ class ProjectApiTests(TestCase):
         cls.outsider = User.objects.create_user(
             "erin", password=PASSWORD, is_project_lead=True
         )
+        # Neither a lead nor a member of anything.
+        cls.stranger = User.objects.create_user("grace", password=PASSWORD)
         cls.inactive = User.objects.create_user(
             "frank", password=PASSWORD, is_active=False
         )
@@ -240,7 +242,7 @@ class ProjectApiTests(TestCase):
     def test_lists_only_my_projects_with_my_role(self):
         for user, expected in (
             (self.admin, [("Apollo", "admin")]),
-            (self.outsider, [("Zephyr", "owner")]),
+            (self.stranger, []),
         ):
             with self.subTest(user=user.username):
                 self.login_as(user)
@@ -249,6 +251,30 @@ class ProjectApiTests(TestCase):
                     [(project["name"], project["role"]) for project in response.json()],
                     expected,
                 )
+
+    def test_a_lead_sees_every_project_in_the_platform(self):
+        self.login_as(self.outsider)
+        response = self.client.get("/api/projects")
+        self.assertEqual(
+            [(project["name"], project["role"]) for project in response.json()],
+            # Apollo is there too, without a role: the lead is not in it.
+            [("Apollo", None), ("Zephyr", "owner")],
+        )
+
+    def test_shows_who_leads_each_project(self):
+        self.login_as(self.viewer)
+        response = self.client.get("/api/projects")
+        self.assertEqual(
+            [project["lead"] for project in response.json()],
+            [{"id": self.owner.pk, "username": "alice"}],
+        )
+
+    def test_a_project_without_a_lead_says_so(self):
+        # Made without a creator, so nobody owns it.
+        leadless = Project.objects.create(name="Orphan", due_date=DUE)
+        self.login_as(self.outsider)
+        response = self.client.get(f"/api/projects/{leadless.pk}")
+        self.assertIsNone(response.json()["lead"])
 
     def test_only_project_leads_can_create_a_project(self):
         self.login_as(self.member)
@@ -297,6 +323,7 @@ class ProjectApiTests(TestCase):
                 "description": "Moon base",
                 "due_date": DUE.isoformat(),
                 "role": "owner",
+                "lead": {"id": self.outsider.pk, "username": "erin"},
             },
         )
         self.assertEqual(artemis.created_by, self.outsider)
@@ -312,7 +339,7 @@ class ProjectApiTests(TestCase):
                 self.assertEqual(response.json()["role"], role)
 
     def test_project_is_invisible_to_non_members(self):
-        self.login_as(self.outsider)
+        self.login_as(self.stranger)
         for url in (
             f"/api/projects/{self.project.pk}",
             self.members_url(),
@@ -320,6 +347,28 @@ class ProjectApiTests(TestCase):
         ):
             with self.subTest(url=url):
                 self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_a_lead_can_look_into_a_project_they_are_not_in(self):
+        self.login_as(self.outsider)
+        response = self.client.get(f"/api/projects/{self.project.pk}")
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.json()["role"])
+        self.assertEqual(
+            response.json()["lead"], {"id": self.owner.pk, "username": "alice"}
+        )
+        self.assertEqual(len(self.client.get(self.members_url()).json()), 4)
+        self.assertEqual(self.client.get(self.tasks_url()).status_code, 200)
+
+    def test_looking_into_a_project_does_not_give_rights_in_it(self):
+        self.login_as(self.outsider)
+        response = self.post(
+            self.members_url(), {"user_id": self.stranger.pk, "role": "viewer"}
+        )
+        self.assertEqual(response.status_code, 404)
+        response = self.post(self.tasks_url(), {"title": "Spec"})
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(self.project.memberships.filter(user=self.stranger).exists())
+        self.assertFalse(Task.objects.exists())
 
     def test_lists_members_with_their_roles(self):
         self.login_as(self.viewer)

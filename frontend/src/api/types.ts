@@ -26,9 +26,12 @@ export interface Project {
   created_at: string
 }
 
-// A project together with the role of the user who is looking at it.
+// A project as one user sees it.
 export interface ProjectWithRole extends Project {
-  role: Role
+  // The user's role in the project; null when they may only look into it.
+  role: Role | null
+  // The project's lead.
+  lead: UserOption | null
 }
 
 export interface Membership {
