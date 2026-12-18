@@ -626,11 +626,11 @@ class ProjectApiTests(TestCase):
             },
         )
 
-    def test_adds_a_member_when_i_can_manage_that_role(self):
-        for manager, role in ((self.owner, "admin"), (self.admin, "viewer")):
-            with self.subTest(manager=manager.username):
+    def test_the_project_lead_adds_a_member_with_the_role_they_choose(self):
+        for role in ("admin", "member", "viewer"):
+            with self.subTest(role=role):
                 Membership.objects.filter(user=self.outsider).delete()
-                self.login_as(manager)
+                self.login_as(self.owner)
                 response = self.post(
                     self.members_url(), {"user_id": self.outsider.pk, "role": role}
                 )
@@ -648,21 +648,88 @@ class ProjectApiTests(TestCase):
                     },
                 )
 
-    def test_rejects_adding_a_member_with_a_role_i_cannot_manage(self):
-        cases = (
-            (self.admin, "owner"),
-            (self.admin, "admin"),
-            (self.member, "member"),
-            (self.viewer, "viewer"),
+    def test_the_lead_cannot_add_a_second_lead(self):
+        self.login_as(self.owner)
+        response = self.post(
+            self.members_url(), {"user_id": self.stranger.pk, "role": "owner"}
         )
-        for manager, role in cases:
-            with self.subTest(manager=manager.username, role=role):
-                self.login_as(manager)
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(self.project.memberships.filter(user=self.stranger).exists())
+
+    def test_only_the_project_lead_adds_a_member(self):
+        # Participants get a refusal; a lead who is not in the project cannot even see it.
+        for user, expected in (
+            (self.admin, 403),
+            (self.member, 403),
+            (self.viewer, 403),
+            (self.outsider, 404),
+        ):
+            with self.subTest(user=user.username):
+                self.login_as(user)
                 response = self.post(
-                    self.members_url(), {"user_id": self.outsider.pk, "role": role}
+                    self.members_url(),
+                    {"user_id": self.stranger.pk, "role": "viewer"},
                 )
-                self.assertEqual(response.status_code, 403)
-        self.assertFalse(self.project.memberships.filter(user=self.outsider).exists())
+                self.assertEqual(response.status_code, expected)
+        self.assertFalse(self.project.memberships.filter(user=self.stranger).exists())
+
+    def member_url(self, user):
+        membership = self.project.memberships.get(user=user)
+        return f"/api/projects/{self.project.pk}/members/{membership.pk}"
+
+    def test_the_project_lead_removes_a_member(self):
+        self.login_as(self.owner)
+        response = self.client.delete(self.member_url(self.member))
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(self.project.memberships.filter(user=self.member).exists())
+        # From then on the person neither sees nor can open the project.
+        self.login_as(self.member)
+        names = [project["name"] for project in self.client.get("/api/projects").json()]
+        self.assertNotIn("Apollo", names)
+        self.assertEqual(self.client.get(f"/api/projects/{self.project.pk}").status_code, 404)
+
+    def test_the_tasks_of_a_removed_member_stay_without_an_assignee(self):
+        task = Task.objects.create(project=self.project, title="Spec", assignee=self.member)
+        self.login_as(self.owner)
+        self.client.delete(self.member_url(self.member))
+        task.refresh_from_db()
+        self.assertIsNone(task.assignee)
+
+    def test_the_project_lead_cannot_be_removed(self):
+        self.login_as(self.owner)
+        response = self.client.delete(self.member_url(self.owner))
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(self.project.memberships.filter(user=self.owner).exists())
+
+    def test_only_the_project_lead_removes_a_member(self):
+        for user, expected in (
+            (self.admin, 403),
+            (self.member, 403),
+            (self.viewer, 403),
+            (self.outsider, 404),
+            (self.stranger, 404),
+        ):
+            with self.subTest(user=user.username):
+                self.login_as(user)
+                response = self.client.delete(self.member_url(self.viewer))
+                self.assertEqual(response.status_code, expected)
+        self.assertTrue(self.project.memberships.filter(user=self.viewer).exists())
+
+    def test_a_member_of_another_project_is_not_found_here(self):
+        elsewhere = self.other.memberships.get(user=self.outsider)
+        self.login_as(self.owner)
+        response = self.client.delete(f"/api/projects/{self.project.pk}/members/{elsewhere.pk}")
+        self.assertEqual(response.status_code, 404)
+        self.assertTrue(Membership.objects.filter(pk=elsewhere.pk).exists())
+
+    def test_removing_a_member_is_an_activity_too(self):
+        start = datetime(2026, 1, 1, 12, 0, 0, 500000, tzinfo=timezone.utc)
+        Project.objects.filter(pk=self.project.pk).update(updated_at=start)
+        Membership.objects.filter(project=self.project).update(created_at=start)
+        self.login_as(self.owner)
+        self.client.delete(self.member_url(self.member))
+        self.project.refresh_from_db()
+        self.assertGreater(self.project.updated_at, start)
 
     def test_rejects_adding_someone_who_is_already_a_member(self):
         self.login_as(self.owner)

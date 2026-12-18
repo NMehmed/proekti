@@ -5,6 +5,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Max, Q
 from django.middleware.csrf import get_token
+from django.utils import timezone
 from ninja import NinjaAPI, Router
 from ninja.errors import HttpError
 from ninja.security import django_auth
@@ -292,6 +293,8 @@ def list_members(request, project_id: int):
 @projects_router.post("/{project_id}/members", response={201: schemas.MembershipOut})
 def add_member(request, project_id: int, payload: schemas.MembershipIn):
     membership = membership_or_404(request, project_id)
+    if membership.role != Membership.Role.OWNER:
+        raise HttpError(403, "Only the project lead can add members.")
     if not membership.can_manage(payload.role):
         raise HttpError(403, "You cannot add a member with this role.")
     if not User.objects.filter(pk=payload.user_id, is_active=True).exists():
@@ -304,6 +307,25 @@ def add_member(request, project_id: int, payload: schemas.MembershipIn):
     except IntegrityError:
         raise HttpError(409, "This user is already a member of the project.") from None
     return 201, new_member
+
+
+@projects_router.delete("/{project_id}/members/{member_id}", response={204: None})
+def remove_member(request, project_id: int, member_id: int):
+    membership = membership_or_404(request, project_id)
+    if membership.role != Membership.Role.OWNER:
+        raise HttpError(403, "Only the project lead can remove members.")
+    try:
+        leaving = Membership.objects.get(pk=member_id, project_id=project_id)
+    except Membership.DoesNotExist:
+        raise HttpError(404, "Member not found.") from None
+    # Every project has to keep its lead.
+    if leaving.role == Membership.Role.OWNER:
+        raise HttpError(403, "The project lead cannot be removed.")
+    # Deleting the membership unassigns the tasks this person had in the project.
+    leaving.delete()
+    # A participant leaving is something that happened in the project.
+    Project.objects.filter(pk=project_id).update(updated_at=timezone.now())
+    return 204, None
 
 
 @projects_router.get("/{project_id}/tasks", response=list[schemas.TaskOut])
