@@ -43,6 +43,8 @@ All texts shown in the interface are in `frontend/src/messages.ts`.
 
 Anyone can register, which only creates a profile: a new user sees no project until a project lead adds them to it.
 
+Only the lead of a project adds and removes its participants. A removed participant keeps no access; the tasks assigned to them stay in the project without an assignee.
+
 Only project leads can create projects. An administrator marks them in the Django admin: open `Users`, open the user, tick "Is project lead" and save. The first administrator is made with `venv/Scripts/python manage.py createsuperuser`.
 
 Five wrong passwords in a row lock a username for 15 minutes. The limits are `LOGIN_FAILURE_LIMIT` and `LOGIN_FAILURE_WINDOW` in `config/settings.py`. The count is kept in the cache, so servers running several processes need a cache they share.

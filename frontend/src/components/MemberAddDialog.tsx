@@ -17,20 +17,14 @@ import type { Membership, Role } from '../api/types'
 import { useLoad } from '../api/useLoad'
 import { messages } from '../messages'
 
-// The roles each role may give, mirroring Membership.ROLE_HIERARCHY on the server.
-const rolesToGive: Record<Role, Role[]> = {
-  owner: ['admin', 'member', 'viewer'],
-  admin: ['member', 'viewer'],
-  member: [],
-  viewer: [],
-}
+// The roles a participant can be given; the lead's own role is not among them.
+const roles: Role[] = ['admin', 'member', 'viewer']
 
 interface MemberAddDialogProps {
   open: boolean
   projectId: number
   // The current members, so that they are not offered again.
   members: Membership[]
-  myRole: Role
   onClose: () => void
   onAdded: () => void
 }
@@ -39,15 +33,13 @@ export function MemberAddDialog({
   open,
   projectId,
   members,
-  myRole,
   onClose,
   onAdded,
 }: MemberAddDialogProps) {
-  const roles = rolesToGive[myRole]
   const [userId, setUserId] = useState('')
-  // The chosen role; null means "the first role I may give".
+  // The chosen role; null means the usual one for a participant.
   const [chosenRole, setChosenRole] = useState<Role | null>(null)
-  const role: Role = chosenRole ?? roles[0] ?? 'viewer'
+  const role: Role = chosenRole ?? 'member'
   const [message, setMessage] = useState('')
   const [submitting, setSubmitting] = useState(false)
 

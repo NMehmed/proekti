@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model
 from django.core.exceptions import ValidationError
@@ -74,6 +74,15 @@ class ProjectOwnershipTests(TestCase):
         project.delete()
         self.assertFalse(Membership.objects.exists())
         self.assertFalse(Task.objects.exists())
+
+    def test_saving_a_project_moves_the_moment_it_was_last_changed(self):
+        project = Project.objects.create(name="Apollo", due_date=DUE)
+        old = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+        Project.objects.filter(pk=project.pk).update(updated_at=old)
+        project.name = "Artemis"
+        project.save()
+        project.refresh_from_db()
+        self.assertGreater(project.updated_at, old)
 
 
 class TaskAssignmentTests(TestCase):
@@ -194,6 +203,37 @@ class RolePermissionTests(TestCase):
                 )
 
 
+class ProjectStatusTests(TestCase):
+    def make_project(self, **fields):
+        fields.setdefault("due_date", DUE)
+        return Project.objects.create(name="Apollo", **fields)
+
+    def test_a_new_project_is_active(self):
+        self.assertEqual(self.make_project().status, Project.Status.ACTIVE)
+
+    def test_is_overdue_once_the_deadline_has_passed_unless_it_is_finished(self):
+        today = date.today()
+        cases = (
+            (today - timedelta(days=1), Project.Status.ACTIVE, True),
+            (today - timedelta(days=1), Project.Status.PAUSED, True),
+            (today - timedelta(days=1), Project.Status.FINISHED, False),
+            (today, Project.Status.ACTIVE, False),
+        )
+        for due_date, status, expected in cases:
+            with self.subTest(due_date=due_date, status=status):
+                project = self.make_project(due_date=due_date, status=status)
+                self.assertIs(project.is_overdue, expected)
+
+
+class MemberStatusTests(TestCase):
+    def test_a_new_participant_starts_active_and_without_responsibilities(self):
+        user = User.objects.create_user("alice")
+        project = Project.objects.create(name="Apollo", due_date=DUE)
+        membership = project.memberships.create(user=user)
+        self.assertEqual(membership.status, Membership.Status.ACTIVE)
+        self.assertEqual(membership.responsibilities, "")
+
+
 class DbConstraintTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user("alice")
@@ -204,7 +244,9 @@ class DbConstraintTests(TestCase):
     def test_check_constraints_match_the_model_choices(self):
         for model, constraint_name, choices in (
             (Membership, "membership_role_valid", Membership.Role.values),
+            (Membership, "membership_status_valid", Membership.Status.values),
             (Task, "task_status_valid", Task.Status.values),
+            (Project, "project_status_valid", Project.Status.values),
         ):
             with self.subTest(model=model.__name__):
                 constraint = next(
@@ -216,9 +258,17 @@ class DbConstraintTests(TestCase):
         with self.assertRaises(IntegrityError), transaction.atomic():
             Project.objects.filter(pk=self.project.pk).update(due_date=None)
 
+    def test_database_rejects_unknown_project_statuses(self):
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Project.objects.filter(pk=self.project.pk).update(status="archived")
+
     def test_database_rejects_unknown_roles(self):
         with self.assertRaises(IntegrityError), transaction.atomic():
             Membership.objects.filter(pk=self.membership.pk).update(role="boss")
+
+    def test_database_rejects_unknown_member_statuses(self):
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Membership.objects.filter(pk=self.membership.pk).update(status="away")
 
     def test_database_rejects_unknown_task_statuses(self):
         with self.assertRaises(IntegrityError), transaction.atomic():

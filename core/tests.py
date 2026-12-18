@@ -121,6 +121,8 @@ class SchemaTests(TestCase):
                 "name": "Zephyr",
                 "description": "Skunkworks",
                 "due_date": DUE.isoformat(),
+                "status": "active",
+                "is_overdue": False,
             },
         )
         self.assertEqual(created_at, api_timestamp(zephyr.created_at))
@@ -145,6 +147,8 @@ class SchemaTests(TestCase):
                 },
                 "project_id": self.project.pk,
                 "role": "admin",
+                "responsibilities": "",
+                "status": "active",
             },
         )
 
@@ -181,6 +185,8 @@ class SchemaTests(TestCase):
                     },
                     "project_id": self.project.pk,
                     "role": "admin",
+                    "responsibilities": "",
+                    "status": "active",
                 }
             ],
         )
