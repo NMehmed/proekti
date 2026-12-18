@@ -8,6 +8,7 @@ import { AppShell } from './components/AppShell'
 import { RequireAuth } from './components/RequireAuth'
 import { LoginPage } from './pages/LoginPage'
 import { NotFoundPage } from './pages/NotFoundPage'
+import { ProfilePage } from './pages/ProfilePage'
 import { ProjectPage } from './pages/ProjectPage'
 import { ProjectsPage } from './pages/ProjectsPage'
 import { RegisterPage } from './pages/RegisterPage'
@@ -31,6 +32,7 @@ export default function App() {
               <Route element={<AppShell />}>
                 <Route index element={<ProjectsPage />} />
                 <Route path="projects/:projectId" element={<ProjectPage />} />
+                <Route path="profile" element={<ProfilePage />} />
               </Route>
             </Route>
             <Route path="login" element={<LoginPage />} />

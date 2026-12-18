@@ -2,10 +2,11 @@ from datetime import date, datetime
 
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.validators import validate_email
 from ninja import Field, Schema
 from pydantic import field_validator
 
-from .models import Membership, Task
+from .models import Membership, Project, Task
 
 
 class UserCreateIn(Schema):
@@ -30,7 +31,28 @@ class UserOut(Schema):
     email: str
     first_name: str
     last_name: str
+    position: str
     is_project_lead: bool
+
+
+class UserUpdateIn(Schema):
+    """The personal information a user may edit; the username is not part of it."""
+
+    first_name: str = Field(max_length=150)
+    last_name: str = Field(max_length=150)
+    email: str = Field(max_length=254)
+    position: str = Field(max_length=100)
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, value: str) -> str:
+        # Empty is fine: the email is optional.
+        if value:
+            try:
+                validate_email(value)
+            except DjangoValidationError as exc:
+                raise ValueError("; ".join(exc.messages)) from exc
+        return value
 
 
 class UserOptionOut(Schema):
@@ -68,13 +90,32 @@ class ProjectOut(Schema):
     name: str
     description: str
     due_date: date
+    status: Project.Status
+    is_overdue: bool
     created_at: datetime
 
 
-class ProjectWithRoleOut(ProjectOut):
-    """A project as one member sees it, with that member's role."""
+class ProjectUpdateIn(Schema):
+    """What the project lead may change of a project; each field is optional."""
 
-    role: Membership.Role
+    status: Project.Status | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = None
+    due_date: date | None = None
+
+
+class ProjectWithRoleOut(ProjectOut):
+    """A project as one user sees it: their role in it and the project's lead.
+
+    The role is None for a lead who is allowed to look into the project but is not in it.
+    """
+
+    role: Membership.Role | None
+    lead: UserOptionOut | None
+    # The share of the project's tasks that are finished, in whole percent.
+    progress: int
+    # When something last happened in the project.
+    last_activity_at: datetime
 
 
 class MembershipIn(Schema):
@@ -87,6 +128,27 @@ class MembershipOut(Schema):
     user: UserOut
     project_id: int
     role: Membership.Role
+    responsibilities: str
+    status: Membership.Status
+
+
+class MemberUpdateIn(Schema):
+    """What may change on a participant: their status by themselves, their
+    responsibilities by the lead. Each field is optional."""
+
+    status: Membership.Status | None = None
+    responsibilities: str | None = Field(default=None, max_length=2000)
+
+
+class MemberDetailsOut(MembershipOut):
+    """A participant with what they do in the project: a row of the members list."""
+
+    task_count: int
+    done_tasks: int
+    # The share of their tasks that are finished, in whole percent.
+    progress: int
+    # When a task of theirs last changed, or else when they were added.
+    last_activity_at: datetime
 
 
 class TaskIn(Schema):

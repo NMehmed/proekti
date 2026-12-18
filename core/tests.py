@@ -92,6 +92,7 @@ class SchemaTests(TestCase):
                 "email": "carol@example.com",
                 "first_name": "",
                 "last_name": "",
+                "position": "",
                 "is_project_lead": False,
             },
         )
@@ -121,6 +122,8 @@ class SchemaTests(TestCase):
                 "name": "Zephyr",
                 "description": "Skunkworks",
                 "due_date": DUE.isoformat(),
+                "status": "active",
+                "is_overdue": False,
             },
         )
         self.assertEqual(created_at, api_timestamp(zephyr.created_at))
@@ -141,10 +144,13 @@ class SchemaTests(TestCase):
                     "email": "",
                     "first_name": "",
                     "last_name": "",
+                    "position": "",
                     "is_project_lead": False,
                 },
                 "project_id": self.project.pk,
                 "role": "admin",
+                "responsibilities": "",
+                "status": "active",
             },
         )
 
@@ -177,10 +183,13 @@ class SchemaTests(TestCase):
                         "email": "alice@example.com",
                         "first_name": "",
                         "last_name": "",
+                        "position": "",
                         "is_project_lead": False,
                     },
                     "project_id": self.project.pk,
                     "role": "admin",
+                    "responsibilities": "",
+                    "status": "active",
                 }
             ],
         )
@@ -212,6 +221,7 @@ class SchemaTests(TestCase):
                     "email": "alice@example.com",
                     "first_name": "",
                     "last_name": "",
+                    "position": "",
                     "is_project_lead": False,
                 },
                 "created_at": api_timestamp(task.created_at),
