@@ -2,6 +2,8 @@ import { request } from './client'
 import type {
   Membership,
   MembershipInput,
+  ProjectDetailsInput,
+  ProjectStatusInput,
   ProjectWithRole,
   ProjectInput,
   Task,
@@ -36,6 +38,17 @@ export const createProject = (payload: ProjectInput) =>
 
 export const getProject = (projectId: number) =>
   request<ProjectWithRole>('GET', `/api/projects/${projectId}`)
+
+export const updateProjectStatus = (
+  projectId: number,
+  payload: ProjectStatusInput,
+) => request<ProjectWithRole>('PATCH', `/api/projects/${projectId}`, payload)
+
+export const updateProject = (projectId: number, payload: ProjectDetailsInput) =>
+  request<ProjectWithRole>('PATCH', `/api/projects/${projectId}`, payload)
+
+export const deleteProject = (projectId: number) =>
+  request<void>('DELETE', `/api/projects/${projectId}`)
 
 export const listMembers = (projectId: number) =>
   request<Membership[]>('GET', `/api/projects/${projectId}/members`)

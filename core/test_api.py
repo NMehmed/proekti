@@ -212,6 +212,8 @@ class ProjectApiTests(TestCase):
         cls.outsider = User.objects.create_user(
             "erin", password=PASSWORD, is_project_lead=True
         )
+        # Neither a lead nor a member of anything.
+        cls.stranger = User.objects.create_user("grace", password=PASSWORD)
         cls.inactive = User.objects.create_user(
             "frank", password=PASSWORD, is_active=False
         )
@@ -240,7 +242,7 @@ class ProjectApiTests(TestCase):
     def test_lists_only_my_projects_with_my_role(self):
         for user, expected in (
             (self.admin, [("Apollo", "admin")]),
-            (self.outsider, [("Zephyr", "owner")]),
+            (self.stranger, []),
         ):
             with self.subTest(user=user.username):
                 self.login_as(user)
@@ -249,6 +251,30 @@ class ProjectApiTests(TestCase):
                     [(project["name"], project["role"]) for project in response.json()],
                     expected,
                 )
+
+    def test_a_lead_sees_every_project_in_the_platform(self):
+        self.login_as(self.outsider)
+        response = self.client.get("/api/projects")
+        self.assertEqual(
+            [(project["name"], project["role"]) for project in response.json()],
+            # Apollo is there too, without a role: the lead is not in it.
+            [("Apollo", None), ("Zephyr", "owner")],
+        )
+
+    def test_shows_who_leads_each_project(self):
+        self.login_as(self.viewer)
+        response = self.client.get("/api/projects")
+        self.assertEqual(
+            [project["lead"] for project in response.json()],
+            [{"id": self.owner.pk, "username": "alice"}],
+        )
+
+    def test_a_project_without_a_lead_says_so(self):
+        # Made without a creator, so nobody owns it.
+        leadless = Project.objects.create(name="Orphan", due_date=DUE)
+        self.login_as(self.outsider)
+        response = self.client.get(f"/api/projects/{leadless.pk}")
+        self.assertIsNone(response.json()["lead"])
 
     def test_only_project_leads_can_create_a_project(self):
         self.login_as(self.member)
@@ -296,13 +322,204 @@ class ProjectApiTests(TestCase):
                 "name": "Artemis",
                 "description": "Moon base",
                 "due_date": DUE.isoformat(),
+                "status": "active",
+                "is_overdue": False,
+                "progress": 0,
                 "role": "owner",
+                "lead": {"id": self.outsider.pk, "username": "erin"},
             },
         )
         self.assertEqual(artemis.created_by, self.outsider)
         self.assertEqual(
             artemis.memberships.get(user=self.outsider).role, Membership.Role.OWNER
         )
+
+    def test_shows_the_progress_as_the_share_of_finished_tasks(self):
+        for number, status in enumerate(("todo", "done", "todo", "done")):
+            Task.objects.create(
+                project=self.project, title=f"Task {number}", status=status
+            )
+        self.login_as(self.outsider)
+        response = self.client.get("/api/projects")
+        # Zephyr has no tasks, so it is at zero.
+        self.assertEqual(
+            [(project["name"], project["progress"]) for project in response.json()],
+            [("Apollo", 50), ("Zephyr", 0)],
+        )
+        self.assertEqual(
+            self.client.get(f"/api/projects/{self.project.pk}").json()["progress"], 50
+        )
+
+    def test_shows_whether_a_project_is_overdue(self):
+        Project.objects.filter(pk=self.other.pk).update(
+            due_date=date.today() - timedelta(days=1)
+        )
+        self.login_as(self.outsider)
+        response = self.client.get("/api/projects")
+        self.assertEqual(
+            [(project["name"], project["is_overdue"]) for project in response.json()],
+            [("Apollo", False), ("Zephyr", True)],
+        )
+
+    def patch_status(self, project, status):
+        return self.client.patch(
+            f"/api/projects/{project.pk}", {"status": status}, content_type="application/json"
+        )
+
+    def test_the_project_lead_changes_the_status(self):
+        self.login_as(self.owner)
+        response = self.patch_status(self.project, "paused")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "paused")
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.status, Project.Status.PAUSED)
+
+    def test_a_finished_project_is_not_overdue_any_more(self):
+        Project.objects.filter(pk=self.other.pk).update(
+            due_date=date.today() - timedelta(days=1)
+        )
+        self.login_as(self.outsider)
+        response = self.patch_status(self.other, "finished")
+        self.assertEqual(response.status_code, 200)
+        self.assertIs(response.json()["is_overdue"], False)
+
+    def test_only_the_project_lead_changes_the_status(self):
+        # Participants get a refusal; a lead who is not in the project cannot even see it.
+        for user, expected in (
+            (self.admin, 403),
+            (self.member, 403),
+            (self.viewer, 403),
+            (self.outsider, 404),
+        ):
+            with self.subTest(user=user.username):
+                self.login_as(user)
+                self.assertEqual(
+                    self.patch_status(self.project, "finished").status_code, expected
+                )
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.status, Project.Status.ACTIVE)
+
+    def test_rejects_an_unknown_status(self):
+        self.login_as(self.owner)
+        response = self.patch_status(self.project, "archived")
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"][0]["loc"], ["body", "payload", "status"]
+        )
+
+    def patch_project(self, project, payload):
+        return self.client.patch(
+            f"/api/projects/{project.pk}", payload, content_type="application/json"
+        )
+
+    def test_the_project_lead_edits_the_project(self):
+        later = DUE + timedelta(days=10)
+        self.login_as(self.owner)
+        response = self.patch_project(
+            self.project,
+            {
+                "name": "Artemis",
+                "description": "Moon base",
+                "due_date": later.isoformat(),
+            },
+        )
+        self.project.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["name"], "Artemis")
+        self.assertEqual(self.project.name, "Artemis")
+        self.assertEqual(self.project.description, "Moon base")
+        self.assertEqual(self.project.due_date, later)
+
+    def test_each_detail_can_be_changed_on_its_own(self):
+        self.login_as(self.owner)
+        response = self.patch_project(self.project, {"description": "New text"})
+        self.project.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.project.description, "New text")
+        self.assertEqual(self.project.name, "Apollo")
+        self.assertEqual(self.project.due_date, DUE)
+        self.assertEqual(self.project.status, Project.Status.ACTIVE)
+
+    def test_only_the_project_lead_edits_the_project(self):
+        for user, expected in (
+            (self.admin, 403),
+            (self.member, 403),
+            (self.viewer, 403),
+            (self.outsider, 404),
+        ):
+            with self.subTest(user=user.username):
+                self.login_as(user)
+                response = self.patch_project(self.project, {"name": "Artemis"})
+                self.assertEqual(response.status_code, expected)
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.name, "Apollo")
+
+    def test_editing_rejects_an_empty_name(self):
+        self.login_as(self.owner)
+        response = self.patch_project(self.project, {"name": ""})
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"][0]["loc"], ["body", "payload", "name"]
+        )
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.name, "Apollo")
+
+    def test_the_deadline_cannot_be_moved_into_the_past(self):
+        self.login_as(self.owner)
+        yesterday = (date.today() - timedelta(days=1)).isoformat()
+        response = self.patch_project(self.project, {"due_date": yesterday})
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"][0]["loc"], ["body", "payload", "due_date"]
+        )
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.due_date, DUE)
+
+    def test_an_overdue_project_keeps_its_deadline_when_edited(self):
+        yesterday = date.today() - timedelta(days=1)
+        Project.objects.filter(pk=self.project.pk).update(due_date=yesterday)
+        self.login_as(self.owner)
+        response = self.patch_project(
+            self.project, {"name": "Artemis", "due_date": yesterday.isoformat()}
+        )
+        self.project.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.project.name, "Artemis")
+        self.assertEqual(self.project.due_date, yesterday)
+
+    def test_a_change_with_nothing_in_it_leaves_the_project_as_it_is(self):
+        self.login_as(self.owner)
+        response = self.patch_project(self.project, {})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["name"], "Apollo")
+
+    def project_url(self):
+        return f"/api/projects/{self.project.pk}"
+
+    def test_the_project_lead_deletes_the_project(self):
+        self.login_as(self.owner)
+        response = self.client.delete(self.project_url())
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(Project.objects.filter(pk=self.project.pk).exists())
+        self.assertFalse(
+            Membership.objects.filter(project_id=self.project.pk).exists()
+        )
+        self.assertFalse(Task.objects.filter(project_id=self.project.pk).exists())
+        # The people stay, only their membership of this project goes.
+        self.assertTrue(User.objects.filter(pk=self.admin.pk).exists())
+        self.assertTrue(Project.objects.filter(pk=self.other.pk).exists())
+
+    def test_only_the_project_lead_deletes_the_project(self):
+        for user, expected in (
+            (self.admin, 403),
+            (self.member, 403),
+            (self.viewer, 403),
+            (self.outsider, 404),
+        ):
+            with self.subTest(user=user.username):
+                self.login_as(user)
+                self.assertEqual(self.client.delete(self.project_url()).status_code, expected)
+        self.assertTrue(Project.objects.filter(pk=self.project.pk).exists())
 
     def test_project_detail_shows_my_role(self):
         for user, role in ((self.owner, "owner"), (self.viewer, "viewer")):
@@ -312,7 +529,7 @@ class ProjectApiTests(TestCase):
                 self.assertEqual(response.json()["role"], role)
 
     def test_project_is_invisible_to_non_members(self):
-        self.login_as(self.outsider)
+        self.login_as(self.stranger)
         for url in (
             f"/api/projects/{self.project.pk}",
             self.members_url(),
@@ -320,6 +537,28 @@ class ProjectApiTests(TestCase):
         ):
             with self.subTest(url=url):
                 self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_a_lead_can_look_into_a_project_they_are_not_in(self):
+        self.login_as(self.outsider)
+        response = self.client.get(f"/api/projects/{self.project.pk}")
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.json()["role"])
+        self.assertEqual(
+            response.json()["lead"], {"id": self.owner.pk, "username": "alice"}
+        )
+        self.assertEqual(len(self.client.get(self.members_url()).json()), 4)
+        self.assertEqual(self.client.get(self.tasks_url()).status_code, 200)
+
+    def test_looking_into_a_project_does_not_give_rights_in_it(self):
+        self.login_as(self.outsider)
+        response = self.post(
+            self.members_url(), {"user_id": self.stranger.pk, "role": "viewer"}
+        )
+        self.assertEqual(response.status_code, 404)
+        response = self.post(self.tasks_url(), {"title": "Spec"})
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(self.project.memberships.filter(user=self.stranger).exists())
+        self.assertFalse(Task.objects.exists())
 
     def test_lists_members_with_their_roles(self):
         self.login_as(self.viewer)
