@@ -37,7 +37,7 @@ import { ProjectStatusChips } from '../components/ProjectStatusChips'
 import { RoleChip } from '../components/RoleChip'
 import { StatusChip } from '../components/StatusChip'
 import { TaskCreateDialog } from '../components/TaskCreateDialog'
-import { formatDate } from '../format'
+import { formatDate, formatMoment } from '../format'
 import { fill, messages } from '../messages'
 
 const projectStatuses: ProjectStatus[] = ['active', 'paused', 'finished']
@@ -174,6 +174,11 @@ export function ProjectPage() {
             <Typography color="text.secondary" sx={{ mt: 0.5 }}>
               {fill(messages.projects.dueOn, {
                 date: formatDate(project.due_date),
+              })}
+            </Typography>
+            <Typography color="text.secondary" sx={{ mt: 0.5 }}>
+              {fill(messages.projects.lastActivity, {
+                date: formatMoment(project.last_activity_at),
               })}
             </Typography>
             <ProjectProgress

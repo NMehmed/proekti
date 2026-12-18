@@ -1,5 +1,5 @@
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from unittest import mock
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -327,6 +327,7 @@ class ProjectApiTests(TestCase):
                 "progress": 0,
                 "role": "owner",
                 "lead": {"id": self.outsider.pk, "username": "erin"},
+                "last_activity_at": api_timestamp(artemis.updated_at),
             },
         )
         self.assertEqual(artemis.created_by, self.outsider)
@@ -520,6 +521,45 @@ class ProjectApiTests(TestCase):
                 self.login_as(user)
                 self.assertEqual(self.client.delete(self.project_url()).status_code, expected)
         self.assertTrue(Project.objects.filter(pk=self.project.pk).exists())
+
+    def test_shows_when_something_last_happened_in_a_project(self):
+        # A participant was added a day after the project, a task a day after that.
+        # The half second keeps the expected JSON form from losing the milliseconds.
+        start = datetime(2026, 1, 1, 12, 0, 0, 500000, tzinfo=timezone.utc)
+        day = timedelta(days=1)
+        # A participant was added a day after the project, a task a day after that.
+        Project.objects.update(updated_at=start)
+        Membership.objects.update(created_at=start + day)
+        task = Task.objects.create(project=self.project, title="Spec")
+        Task.objects.filter(pk=task.pk).update(
+            created_at=start + 2 * day, updated_at=start + 2 * day
+        )
+        self.login_as(self.outsider)
+        by_name = {
+            project["name"]: project
+            for project in self.client.get("/api/projects").json()
+        }
+        self.assertEqual(
+            by_name["Apollo"]["last_activity_at"], api_timestamp(start + 2 * day)
+        )
+        self.assertEqual(
+            by_name["Zephyr"]["last_activity_at"], api_timestamp(start + day)
+        )
+        # A changed task counts like a made one.
+        Task.objects.filter(pk=task.pk).update(updated_at=start + 5 * day)
+        response = self.client.get(f"/api/projects/{self.project.pk}")
+        self.assertEqual(
+            response.json()["last_activity_at"], api_timestamp(start + 5 * day)
+        )
+
+    def test_editing_a_project_is_an_activity_too(self):
+        self.login_as(self.owner)
+        self.patch_project(self.project, {"description": "New text"})
+        self.project.refresh_from_db()
+        response = self.client.get(f"/api/projects/{self.project.pk}")
+        self.assertEqual(
+            response.json()["last_activity_at"], api_timestamp(self.project.updated_at)
+        )
 
     def test_project_detail_shows_my_role(self):
         for user, role in ((self.owner, "owner"), (self.viewer, "viewer")):

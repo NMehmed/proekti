@@ -92,6 +92,8 @@ class ProjectWithRoleOut(ProjectOut):
     lead: UserOptionOut | None
     # The share of the project's tasks that are finished, in whole percent.
     progress: int
+    # When something last happened in the project.
+    last_activity_at: datetime
 
 
 class MembershipIn(Schema):
