@@ -1,3 +1,4 @@
+from datetime import date
 from django.conf import settings
 from django.contrib.auth.models import AbstractUser
 from django.core.exceptions import ValidationError
@@ -14,10 +15,18 @@ class User(AbstractUser):
 
 
 class Project(models.Model):
+    class Status(models.TextChoices):
+        ACTIVE = "active", "Active"
+        PAUSED = "paused", "Paused"
+        FINISHED = "finished", "Finished"
+
     name = models.CharField(max_length=200)
     description = models.TextField(blank=True)
     # Required: every project has a deadline, and each project sets its own.
     due_date = models.DateField()
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.ACTIVE
+    )
     members = models.ManyToManyField(
         settings.AUTH_USER_MODEL, through="Membership", related_name="projects"
     )
@@ -29,6 +38,22 @@ class Project(models.Model):
         related_name="created_projects",
     )
     created_at = models.DateTimeField(auto_now_add=True)
+    # When the project itself was last saved; tasks and members are not counted here.
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            # Spelled out like Membership's role check; test_models keeps them in sync.
+            models.CheckConstraint(
+                condition=models.Q(status__in=["active", "paused", "finished"]),
+                name="project_status_valid",
+            ),
+        ]
+
+    @property
+    def is_overdue(self) -> bool:
+        """The deadline has passed and the project is not finished."""
+        return self.status != self.Status.FINISHED and self.due_date < date.today()
 
     def save(self, *args, **kwargs):
         is_new = self._state.adding
