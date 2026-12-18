@@ -1,6 +1,7 @@
 // Mirrors the schemas in core/schemas.py on the Django side.
 export type Role = 'owner' | 'admin' | 'member' | 'viewer'
 export type TaskStatus = 'todo' | 'in_progress' | 'done'
+export type ProjectStatus = 'active' | 'paused' | 'finished'
 
 export interface User {
   id: number
@@ -8,7 +9,17 @@ export interface User {
   email: string
   first_name: string
   last_name: string
+  // What the user does, as they wrote it.
+  position: string
   is_project_lead: boolean
+}
+
+// The personal information a user fills in; the username is not part of it.
+export interface UserProfileInput {
+  first_name: string
+  last_name: string
+  email: string
+  position: string
 }
 
 // A user as offered for adding to a project; outside one, only the name is public.
@@ -23,19 +34,44 @@ export interface Project {
   description: string
   // Every project has a deadline.
   due_date: string
+  status: ProjectStatus
+  // The deadline has passed and the project is not finished.
+  is_overdue: boolean
   created_at: string
 }
 
-// A project together with the role of the user who is looking at it.
+// A project as one user sees it.
 export interface ProjectWithRole extends Project {
-  role: Role
+  // The user's role in the project; null when they may only look into it.
+  role: Role | null
+  // The project's lead.
+  lead: UserOption | null
+  // The share of the project's tasks that are finished, in whole percent.
+  progress: number
+  // When something last happened in the project.
+  last_activity_at: string
 }
+
+export type MemberStatus = 'active' | 'inactive'
 
 export interface Membership {
   id: number
   user: User
   project_id: number
   role: Role
+  // What the lead wrote about the participant's responsibilities.
+  responsibilities: string
+  // Chosen by the participant themself, so that the others see it.
+  status: MemberStatus
+}
+
+// A participant with what they do in the project: a row of the members list.
+export interface MemberDetails extends Membership {
+  task_count: number
+  done_tasks: number
+  // The share of their tasks that are finished, in whole percent.
+  progress: number
+  last_activity_at: string
 }
 
 export interface Task {
@@ -56,9 +92,27 @@ export interface ProjectInput {
   due_date: string
 }
 
+export interface ProjectStatusInput {
+  status: ProjectStatus
+}
+
+// The details of a project, as its lead changes them.
+export interface ProjectDetailsInput {
+  name: string
+  description: string
+  due_date: string
+}
+
 export interface MembershipInput {
   user_id: number
   role: Role
+}
+
+// Each field has one author: the status is the participant's own say, the
+// responsibilities are the lead's.
+export interface MemberUpdateInput {
+  status?: MemberStatus
+  responsibilities?: string
 }
 
 export interface TaskInput {

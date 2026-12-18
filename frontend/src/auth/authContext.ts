@@ -13,6 +13,8 @@ export interface AuthValue {
     password: string,
   ) => Promise<void>
   logout: () => Promise<void>
+  // Replaces the signed-in user, for example after the profile was saved.
+  updateUser: (user: User) => void
 }
 
 export const AuthContext = createContext<AuthValue | null>(null)

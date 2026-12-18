@@ -1,3 +1,4 @@
+from datetime import date
 from django.conf import settings
 from django.contrib.auth.models import AbstractUser
 from django.core.exceptions import ValidationError
@@ -11,13 +12,23 @@ class User(AbstractUser):
 
     # Given by an administrator; only project leads may create projects.
     is_project_lead = models.BooleanField(default=False)
+    # Written by the user: what they are, so that the others in a project see it.
+    position = models.CharField(max_length=100, blank=True)
 
 
 class Project(models.Model):
+    class Status(models.TextChoices):
+        ACTIVE = "active", "Active"
+        PAUSED = "paused", "Paused"
+        FINISHED = "finished", "Finished"
+
     name = models.CharField(max_length=200)
     description = models.TextField(blank=True)
     # Required: every project has a deadline, and each project sets its own.
     due_date = models.DateField()
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.ACTIVE
+    )
     members = models.ManyToManyField(
         settings.AUTH_USER_MODEL, through="Membership", related_name="projects"
     )
@@ -29,6 +40,22 @@ class Project(models.Model):
         related_name="created_projects",
     )
     created_at = models.DateTimeField(auto_now_add=True)
+    # When the project itself was last saved; tasks and members are not counted here.
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            # Spelled out like Membership's role check; test_models keeps them in sync.
+            models.CheckConstraint(
+                condition=models.Q(status__in=["active", "paused", "finished"]),
+                name="project_status_valid",
+            ),
+        ]
+
+    @property
+    def is_overdue(self) -> bool:
+        """The deadline has passed and the project is not finished."""
+        return self.status != self.Status.FINISHED and self.due_date < date.today()
 
     def save(self, *args, **kwargs):
         is_new = self._state.adding
@@ -54,6 +81,10 @@ class Membership(models.Model):
         MEMBER = "member", "Member"
         VIEWER = "viewer", "Viewer"
 
+    class Status(models.TextChoices):
+        ACTIVE = "active", "Active"
+        INACTIVE = "inactive", "Inactive"
+
     class Permission(models.TextChoices):
         VIEW_PROJECT = "view_project", "View project"
         EDIT_PROJECT = "edit_project", "Edit project"
@@ -66,11 +97,13 @@ class Membership(models.Model):
     # Highest rank first: a member may only manage the roles below their own.
     ROLE_HIERARCHY = (Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER)
 
+    # Tasks are handed out by the lead of the project alone; the others work on them.
     ROLE_PERMISSIONS = {
         Role.OWNER: frozenset(Permission),
-        Role.ADMIN: frozenset(Permission) - {Permission.DELETE_PROJECT},
+        Role.ADMIN: frozenset(Permission)
+        - {Permission.DELETE_PROJECT, Permission.ADD_TASK},
         Role.MEMBER: frozenset(
-            {Permission.VIEW_PROJECT, Permission.ADD_TASK, Permission.CHANGE_TASK}
+            {Permission.VIEW_PROJECT, Permission.CHANGE_TASK}
         ),
         Role.VIEWER: frozenset({Permission.VIEW_PROJECT}),
     }
@@ -87,6 +120,12 @@ class Membership(models.Model):
         max_length=20, choices=Role.choices, default=Role.MEMBER
     )
     created_at = models.DateTimeField(auto_now_add=True)
+    # What the participant is responsible for in the project; the lead writes it.
+    responsibilities = models.TextField(blank=True)
+    # Chosen by the participant themself, so that the others can see it.
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.ACTIVE
+    )
 
     class Meta:
         constraints = [
@@ -98,6 +137,10 @@ class Membership(models.Model):
             models.CheckConstraint(
                 condition=models.Q(role__in=["owner", "admin", "member", "viewer"]),
                 name="membership_role_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(status__in=["active", "inactive"]),
+                name="membership_status_valid",
             ),
         ]
 

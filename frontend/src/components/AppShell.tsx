@@ -13,9 +13,11 @@ import {
   Typography,
 } from '@mui/material'
 import Logout from '@mui/icons-material/Logout'
+import Person from '@mui/icons-material/Person'
 import { Link as RouterLink, Outlet, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/authContext'
 import { messages } from '../messages'
+import { fullName } from '../user'
 
 function UserMenu() {
   const { user, logout } = useAuth()
@@ -28,6 +30,11 @@ function UserMenu() {
 
   function closeMenu() {
     setAnchor(null)
+  }
+
+  function openProfile() {
+    closeMenu()
+    navigate('/profile')
   }
 
   async function handleLogout() {
@@ -47,7 +54,7 @@ function UserMenu() {
         aria-haspopup="menu"
       >
         <Avatar sx={{ width: 34, height: 34, bgcolor: 'secondary.main' }}>
-          {user?.username.slice(0, 1).toUpperCase()}
+          {user && fullName(user).slice(0, 1).toUpperCase()}
         </Avatar>
       </IconButton>
       <Menu
@@ -58,10 +65,14 @@ function UserMenu() {
       >
         <ListItem sx={{ pt: 1.5, pb: 0 }}>
           <ListItemText
-            primary={user?.username}
-            secondary={user?.email || undefined}
+            primary={user && fullName(user)}
+            secondary={[user?.position, user?.email].filter(Boolean).join(' · ') || undefined}
           />
         </ListItem>
+        <MenuItem onClick={openProfile}>
+          <Person fontSize="small" sx={{ mr: 1.5 }} />
+          {messages.auth.profile}
+        </MenuItem>
         <MenuItem onClick={() => void handleLogout()}>
           <Logout fontSize="small" sx={{ mr: 1.5 }} />
           {messages.auth.logout}

@@ -11,38 +11,102 @@ import {
   List,
   ListItem,
   ListItemAvatar,
+  ListItemButton,
   ListItemText,
+  MenuItem,
   Stack,
+  TextField,
   Typography,
 } from '@mui/material'
 import Add from '@mui/icons-material/Add'
 import ArrowBack from '@mui/icons-material/ArrowBack'
+import Delete from '@mui/icons-material/Delete'
+import Edit from '@mui/icons-material/Edit'
 import PersonAdd from '@mui/icons-material/PersonAdd'
-import { Link as RouterLink, useParams } from 'react-router-dom'
+import PersonRemove from '@mui/icons-material/PersonRemove'
+import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom'
 import * as api from '../api/endpoints'
-import type { User } from '../api/types'
+import { errorMessage } from '../api/client'
+import type {
+  MemberDetails,
+  MemberStatus,
+  Membership,
+  ProjectStatus,
+  Task,
+  User,
+} from '../api/types'
 import { useLoad } from '../api/useLoad'
 import { useAuth } from '../auth/authContext'
 import { MemberAddDialog } from '../components/MemberAddDialog'
+import { MemberDetailsDialog } from '../components/MemberDetailsDialog'
+import { MemberRemoveDialog } from '../components/MemberRemoveDialog'
+import { MemberStatusChip } from '../components/MemberStatusChip'
 import { PageLoader } from '../components/PageLoader'
+import { ProjectDeleteDialog } from '../components/ProjectDeleteDialog'
+import { ProjectEditDialog } from '../components/ProjectEditDialog'
+import { ProjectProgress } from '../components/ProjectProgress'
+import { ProjectStatusChips } from '../components/ProjectStatusChips'
 import { RoleChip } from '../components/RoleChip'
 import { StatusChip } from '../components/StatusChip'
 import { TaskCreateDialog } from '../components/TaskCreateDialog'
-import { formatDate } from '../format'
+import { TaskDetailsDialog } from '../components/TaskDetailsDialog'
+import { formatDate, formatMoment } from '../format'
 import { fill, messages } from '../messages'
+import { fullName } from '../user'
+
+const projectStatuses: ProjectStatus[] = ['active', 'paused', 'finished']
+const memberStatuses: MemberStatus[] = ['active', 'inactive']
 
 function displayName(user: User, currentUser: User | null): string {
   return currentUser?.id === user.id
-    ? `${user.username} ${messages.members.you}`
-    : user.username
+    ? `${fullName(user)} ${messages.members.you}`
+    : fullName(user)
+}
+
+// The avatar and the two lines of text of a participant's row.
+function MemberSummary({
+  member,
+  currentUser,
+}: {
+  member: MemberDetails
+  currentUser: User | null
+}) {
+  return (
+    <>
+      <ListItemAvatar>
+        <Avatar>{fullName(member.user).slice(0, 1).toUpperCase()}</Avatar>
+      </ListItemAvatar>
+      <ListItemText
+        primary={displayName(member.user, currentUser)}
+        secondary={
+          [member.user.position, member.user.email].filter(Boolean).join(' · ') ||
+          undefined
+        }
+        // A long address is cut short instead of running under the chips.
+        slotProps={{ secondary: { noWrap: true } }}
+      />
+    </>
+  )
 }
 
 export function ProjectPage() {
   const { projectId } = useParams()
   const { user } = useAuth()
+  const navigate = useNavigate()
   const id = Number(projectId)
   const [addingMember, setAddingMember] = useState(false)
   const [creatingTask, setCreatingTask] = useState(false)
+  const [savingStatus, setSavingStatus] = useState(false)
+  const [statusError, setStatusError] = useState('')
+  const [editing, setEditing] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  // The participant the lead is about to remove; null when nobody is.
+  const [removing, setRemoving] = useState<Membership | null>(null)
+  // The participant whose details the lead is looking at; null when nobody is.
+  const [viewing, setViewing] = useState<MemberDetails | null>(null)
+  // The task somebody is reading; null when none is.
+  const [viewingTask, setViewingTask] = useState<Task | null>(null)
+  const [savingMyStatus, setSavingMyStatus] = useState(false)
 
   const loadProject = useCallback(
     () =>
@@ -58,8 +122,38 @@ export function ProjectPage() {
   const project = data?.[0]
   const members = data?.[1]
   const tasks = data?.[2]
-  const canManageMembers = project?.role === 'owner' || project?.role === 'admin'
-  const canAddTasks = project !== undefined && project.role !== 'viewer'
+  // Only the project's own lead changes or deletes it and hands out its tasks.
+  // A lead who is not in the project may look, but not act: the role is null then.
+  const ownsProject = project?.role === 'owner'
+  const myMembership = members?.find((member) => member.user.id === user?.id)
+
+  async function changeStatus(status: ProjectStatus) {
+    setSavingStatus(true)
+    setStatusError('')
+    try {
+      await api.updateProjectStatus(id, { status })
+      reload()
+    } catch (reason) {
+      setStatusError(errorMessage(reason))
+    } finally {
+      setSavingStatus(false)
+    }
+  }
+
+  // Each participant picks their own status, so that the others see it.
+  async function changeMyStatus(status: MemberStatus) {
+    if (!myMembership) return
+    setSavingMyStatus(true)
+    setStatusError('')
+    try {
+      await api.updateMember(id, myMembership.id, { status })
+      reload()
+    } catch (reason) {
+      setStatusError(errorMessage(reason))
+    } finally {
+      setSavingMyStatus(false)
+    }
+  }
 
   return (
     <Stack spacing={3}>
@@ -82,8 +176,52 @@ export function ProjectPage() {
               <Typography variant="h4" component="h1">
                 {project.name}
               </Typography>
-              <RoleChip role={project.role} />
+              {project.role !== null && <RoleChip role={project.role} />}
+              <ProjectStatusChips
+                status={project.status}
+                isOverdue={project.is_overdue}
+              />
+              {ownsProject && (
+                <Stack
+                  direction="row"
+                  spacing={1.5}
+                  sx={{ ml: 'auto', alignItems: 'center', flexWrap: 'wrap' }}
+                >
+                  <TextField
+                    select
+                    size="small"
+                    label={messages.projects.status}
+                    value={project.status}
+                    onChange={(event) =>
+                      changeStatus(event.target.value as ProjectStatus)
+                    }
+                    disabled={savingStatus}
+                    sx={{ minWidth: 160 }}
+                  >
+                    {projectStatuses.map((status) => (
+                      <MenuItem key={status} value={status}>
+                        {messages.projectStatuses[status]}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                  <Button startIcon={<Edit />} onClick={() => setEditing(true)}>
+                    {messages.projects.edit}
+                  </Button>
+                  <Button
+                    color="error"
+                    startIcon={<Delete />}
+                    onClick={() => setDeleting(true)}
+                  >
+                    {messages.projects.delete}
+                  </Button>
+                </Stack>
+              )}
             </Stack>
+            <Typography color="text.secondary" sx={{ mt: 0.5 }}>
+              {project.lead
+                ? fill(messages.projects.lead, { name: project.lead.username })
+                : messages.projects.noLead}
+            </Typography>
             {project.description && (
               <Typography
                 color="text.secondary"
@@ -97,10 +235,20 @@ export function ProjectPage() {
                 date: formatDate(project.due_date),
               })}
             </Typography>
+            <Typography color="text.secondary" sx={{ mt: 0.5 }}>
+              {fill(messages.projects.lastActivity, {
+                date: formatMoment(project.last_activity_at),
+              })}
+            </Typography>
+            <ProjectProgress
+              progress={project.progress}
+              sx={{ mt: 1.5, maxWidth: 480 }}
+            />
           </>
         )}
       </Box>
 
+      {statusError && <Alert severity="error">{statusError}</Alert>}
       {error && (
         <Alert
           severity="error"
@@ -127,15 +275,38 @@ export function ProjectPage() {
           <Card>
             <CardHeader
               title={messages.members.title}
+              // The actions drop under the title when the card is too narrow for both.
+              sx={{ flexWrap: 'wrap', rowGap: 1, '& .MuiCardHeader-action': { m: 0 } }}
               action={
-                canManageMembers && (
-                  <Button
-                    startIcon={<PersonAdd />}
-                    onClick={() => setAddingMember(true)}
-                  >
-                    {messages.members.add}
-                  </Button>
-                )
+                <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center' }}>
+                  {myMembership && (
+                    <TextField
+                      select
+                      size="small"
+                      label={messages.members.myStatus}
+                      value={myMembership.status}
+                      onChange={(event) =>
+                        changeMyStatus(event.target.value as MemberStatus)
+                      }
+                      disabled={savingMyStatus}
+                      sx={{ minWidth: 150 }}
+                    >
+                      {memberStatuses.map((status) => (
+                        <MenuItem key={status} value={status}>
+                          {messages.members.statuses[status]}
+                        </MenuItem>
+                      ))}
+                    </TextField>
+                  )}
+                  {ownsProject && (
+                    <Button
+                      startIcon={<PersonAdd />}
+                      onClick={() => setAddingMember(true)}
+                    >
+                      {messages.members.add}
+                    </Button>
+                  )}
+                </Stack>
               }
             />
             <Divider />
@@ -147,22 +318,46 @@ export function ProjectPage() {
               </CardContent>
             ) : (
               <List>
-                {members.map((member) => (
-                  <ListItem
-                    key={member.id}
-                    secondaryAction={<RoleChip role={member.role} />}
-                  >
-                    <ListItemAvatar>
-                      <Avatar>
-                        {member.user.username.slice(0, 1).toUpperCase()}
-                      </Avatar>
-                    </ListItemAvatar>
-                    <ListItemText
-                      primary={displayName(member.user, user)}
-                      secondary={member.user.email || undefined}
-                    />
-                  </ListItem>
-                ))}
+                {members.map((member) => {
+                  const removable = ownsProject && member.role !== 'owner'
+                  return (
+                    <ListItem
+                      key={member.id}
+                      // The lead opens a participant's details by pressing their row.
+                      disableGutters={ownsProject}
+                      sx={{ gap: 1.5, pr: 0, ...(ownsProject && { pl: 0 }) }}
+                    >
+                      {ownsProject ? (
+                        <ListItemButton
+                          onClick={() => setViewing(member)}
+                          sx={{ flex: '1 1 auto', minWidth: 0, pr: 0 }}
+                        >
+                          <MemberSummary member={member} currentUser={user} />
+                        </ListItemButton>
+                      ) : (
+                        <Box sx={{ flex: '1 1 auto', minWidth: 0 }}>
+                          <MemberSummary member={member} currentUser={user} />
+                        </Box>
+                      )}
+                      <Stack spacing={0.5} sx={{ alignItems: 'flex-end' }}>
+                        <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                          <RoleChip role={member.role} />
+                          <MemberStatusChip status={member.status} />
+                        </Stack>
+                        {removable && (
+                          <Button
+                            color="error"
+                            size="small"
+                            startIcon={<PersonRemove />}
+                            onClick={() => setRemoving(member)}
+                          >
+                            {messages.members.remove}
+                          </Button>
+                        )}
+                      </Stack>
+                    </ListItem>
+                  )
+                })}
               </List>
             )}
           </Card>
@@ -171,7 +366,7 @@ export function ProjectPage() {
             <CardHeader
               title={messages.tasks.title}
               action={
-                canAddTasks && (
+                ownsProject && (
                   <Button
                     variant="contained"
                     startIcon={<Add />}
@@ -194,21 +389,28 @@ export function ProjectPage() {
                 {tasks.map((task) => (
                   <ListItem
                     key={task.id}
-                    alignItems="flex-start"
-                    secondaryAction={<StatusChip status={task.status} />}
+                    // Pressing a task shows what it says.
+                    disableGutters
+                    sx={{ gap: 1.5, pr: 0, pl: 0 }}
                   >
-                    <ListItemText
-                      primary={task.title}
-                      secondary={
-                        <>
-                          {task.assignee
-                            ? `${messages.tasks.assignee}: ${task.assignee.username}`
-                            : messages.tasks.noAssignee}
-                          {task.due_date &&
-                            ` · ${messages.tasks.dueDate}: ${formatDate(task.due_date)}`}
-                        </>
-                      }
-                    />
+                    <ListItemButton
+                      onClick={() => setViewingTask(task)}
+                      sx={{ flex: '1 1 auto', minWidth: 0, pr: 0 }}
+                    >
+                      <ListItemText
+                        primary={task.title}
+                        secondary={
+                          <>
+                            {task.assignee
+                              ? `${messages.tasks.assignee}: ${fullName(task.assignee)}`
+                              : messages.tasks.noAssignee}
+                            {task.due_date &&
+                              ` · ${messages.tasks.dueDate}: ${formatDate(task.due_date)}`}
+                          </>
+                        }
+                      />
+                    </ListItemButton>
+                    <StatusChip status={task.status} />
                   </ListItem>
                 ))}
               </List>
@@ -221,10 +423,24 @@ export function ProjectPage() {
         open={addingMember}
         projectId={id}
         members={members ?? []}
-        myRole={project?.role ?? 'viewer'}
         onClose={() => setAddingMember(false)}
         onAdded={reload}
       />
+      {removing && (
+        <MemberRemoveDialog
+          member={removing}
+          onClose={() => setRemoving(null)}
+          onRemoved={reload}
+        />
+      )}
+      {viewing && (
+        <MemberDetailsDialog
+          member={viewing}
+          tasks={tasks ?? []}
+          onClose={() => setViewing(null)}
+          onSaved={reload}
+        />
+      )}
       <TaskCreateDialog
         open={creatingTask}
         projectId={id}
@@ -232,6 +448,26 @@ export function ProjectPage() {
         onClose={() => setCreatingTask(false)}
         onCreated={reload}
       />
+      {viewingTask && (
+        <TaskDetailsDialog
+          task={viewingTask}
+          onClose={() => setViewingTask(null)}
+        />
+      )}
+      {editing && project && (
+        <ProjectEditDialog
+          project={project}
+          onClose={() => setEditing(false)}
+          onSaved={reload}
+        />
+      )}
+      {deleting && project && (
+        <ProjectDeleteDialog
+          project={project}
+          onClose={() => setDeleting(false)}
+          onDeleted={() => navigate('/')}
+        />
+      )}
     </Stack>
   )
 }
