@@ -9,7 +9,17 @@ export interface User {
   email: string
   first_name: string
   last_name: string
+  // What the user does, as they wrote it.
+  position: string
   is_project_lead: boolean
+}
+
+// The personal information a user fills in; the username is not part of it.
+export interface UserProfileInput {
+  first_name: string
+  last_name: string
+  email: string
+  position: string
 }
 
 // A user as offered for adding to a project; outside one, only the name is public.

@@ -58,6 +58,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setUser(null)
         }
       },
+      updateUser(next) {
+        setUser(next)
+      },
     }),
     [user, loading],
   )

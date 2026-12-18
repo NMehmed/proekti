@@ -24,6 +24,7 @@ import { ProjectProgress } from '../components/ProjectProgress'
 import { ProjectStatusChips } from '../components/ProjectStatusChips'
 import { formatDateTime } from '../format'
 import { fill, messages } from '../messages'
+import { fullName } from '../user'
 
 // "all" shows everything and "overdue" cuts across the three statuses.
 type ProjectFilter = 'all' | ProjectStatus | 'overdue'
@@ -65,7 +66,7 @@ export function ProjectsPage() {
           </Typography>
           {user && (
             <Typography color="text.secondary">
-              {fill(messages.projects.greeting, { name: user.username })}
+              {fill(messages.projects.greeting, { name: fullName(user) })}
             </Typography>
           )}
         </Box>

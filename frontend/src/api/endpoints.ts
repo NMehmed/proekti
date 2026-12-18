@@ -4,6 +4,7 @@ import type {
   MemberUpdateInput,
   Membership,
   MembershipInput,
+  UserProfileInput,
   ProjectDetailsInput,
   ProjectStatusInput,
   ProjectWithRole,
@@ -29,6 +30,10 @@ export const login = (payload: { username: string; password: string }) =>
 export const logout = () => request<void>('POST', '/api/auth/logout')
 
 export const me = () => request<User>('GET', '/api/auth/me')
+
+// Fills in the profile; the username cannot be changed.
+export const updateMe = (payload: UserProfileInput) =>
+  request<User>('PATCH', '/api/auth/me', payload)
 
 export const listUsers = () => request<UserOption[]>('GET', '/api/users')
 

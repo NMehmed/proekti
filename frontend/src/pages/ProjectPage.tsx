@@ -50,14 +50,15 @@ import { StatusChip } from '../components/StatusChip'
 import { TaskCreateDialog } from '../components/TaskCreateDialog'
 import { formatDate, formatMoment } from '../format'
 import { fill, messages } from '../messages'
+import { fullName } from '../user'
 
 const projectStatuses: ProjectStatus[] = ['active', 'paused', 'finished']
 const memberStatuses: MemberStatus[] = ['active', 'inactive']
 
 function displayName(user: User, currentUser: User | null): string {
   return currentUser?.id === user.id
-    ? `${user.username} ${messages.members.you}`
-    : user.username
+    ? `${fullName(user)} ${messages.members.you}`
+    : fullName(user)
 }
 
 // The avatar and the two lines of text of a participant's row.
@@ -71,11 +72,14 @@ function MemberSummary({
   return (
     <>
       <ListItemAvatar>
-        <Avatar>{member.user.username.slice(0, 1).toUpperCase()}</Avatar>
+        <Avatar>{fullName(member.user).slice(0, 1).toUpperCase()}</Avatar>
       </ListItemAvatar>
       <ListItemText
         primary={displayName(member.user, currentUser)}
-        secondary={member.user.email || undefined}
+        secondary={
+          [member.user.position, member.user.email].filter(Boolean).join(' · ') ||
+          undefined
+        }
         // A long address is cut short instead of running under the chips.
         slotProps={{ secondary: { noWrap: true } }}
       />

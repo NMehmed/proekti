@@ -27,6 +27,7 @@ def user_json(user):
         "email": user.email,
         "first_name": user.first_name,
         "last_name": user.last_name,
+        "position": user.position,
         "is_project_lead": user.is_project_lead,
     }
 
@@ -157,6 +158,8 @@ class AuthApiTests(TestCase):
         for url in ("/api/auth/me", "/api/users", "/api/projects"):
             with self.subTest(url=url):
                 self.assertEqual(self.client.get(url).status_code, 401)
+        json = {"content_type": "application/json"}
+        self.assertEqual(self.client.patch("/api/auth/me", {}, **json).status_code, 401)
 
     def test_unsafe_requests_need_a_csrf_token(self):
         client = Client(enforce_csrf_checks=True)
@@ -171,6 +174,8 @@ class AuthApiTests(TestCase):
         def fresh_token():
             return client.get("/api/auth/csrf").json()["csrf_token"]
 
+        json = {"content_type": "application/json"}
+
         self.assertEqual(post("/api/auth/login", credentials).status_code, 403)
         self.assertEqual(
             post("/api/auth/login", credentials, fresh_token()).status_code, 200
@@ -181,6 +186,79 @@ class AuthApiTests(TestCase):
             "/api/projects", {"name": "Apollo", "due_date": DUE.isoformat()}, fresh_token()
         )
         self.assertEqual(response.status_code, 201)
+
+        profile = {"first_name": "Alice", "last_name": "", "email": "", "position": ""}
+        self.assertEqual(client.patch("/api/auth/me", profile, **json).status_code, 403)
+        self.assertEqual(
+            client.patch(
+                "/api/auth/me", profile, **json, **{"HTTP_X_CSRFTOKEN": fresh_token()}
+            ).status_code,
+            200,
+        )
+
+
+class ProfileApiTests(TestCase):
+    """The personal information a user fills in so that the others see who they are."""
+
+    def setUp(self):
+        self.alice = User.objects.create_user(
+            "alice", "alice@example.com", password=PASSWORD
+        )
+        self.client.login(username="alice", password=PASSWORD)
+
+    def patch_me(self, **payload):
+        return self.client.patch("/api/auth/me", payload, content_type="application/json")
+
+    def test_updates_my_personal_information(self):
+        response = self.patch_me(
+            first_name="Alice",
+            last_name="Smith",
+            email="alice.smith@example.com",
+            position="Developer",
+            username="mallory",
+        )
+        self.alice.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), user_json(self.alice))
+        # The username is not one of the fields a user may edit.
+        self.assertEqual(self.alice.username, "alice")
+        self.assertEqual(self.alice.first_name, "Alice")
+        self.assertEqual(self.alice.last_name, "Smith")
+        self.assertEqual(self.alice.email, "alice.smith@example.com")
+        self.assertEqual(self.alice.position, "Developer")
+
+    def test_everything_may_be_left_empty(self):
+        response = self.patch_me(first_name="", last_name="", email="", position="")
+        self.alice.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            (self.alice.email, self.alice.first_name, self.alice.position), ("", "", "")
+        )
+
+    def test_rejects_an_invalid_email(self):
+        response = self.patch_me(
+            first_name="", last_name="", email="not-an-email", position=""
+        )
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["detail"][0]["loc"], ["body", "payload", "email"])
+        self.alice.refresh_from_db()
+        self.assertEqual(self.alice.email, "alice@example.com")
+
+    def test_rejects_a_too_long_position(self):
+        response = self.patch_me(
+            first_name="", last_name="", email="", position="x" * 101
+        )
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["detail"][0]["loc"], ["body", "payload", "position"])
+
+    def test_the_user_list_still_gives_usernames_only(self):
+        self.patch_me(first_name="Alice", last_name="Smith", position="Developer")
+        # Anyone can register and reach that list, so it does not carry the profile;
+        # the others in a project see it through the members list instead.
+        self.assertEqual(
+            self.client.get("/api/users").json(),
+            [{"id": self.alice.pk, "username": "alice"}],
+        )
 
 
 class UserApiTests(TestCase):
