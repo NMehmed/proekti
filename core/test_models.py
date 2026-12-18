@@ -225,6 +225,15 @@ class ProjectStatusTests(TestCase):
                 self.assertIs(project.is_overdue, expected)
 
 
+class MemberStatusTests(TestCase):
+    def test_a_new_participant_starts_active_and_without_responsibilities(self):
+        user = User.objects.create_user("alice")
+        project = Project.objects.create(name="Apollo", due_date=DUE)
+        membership = project.memberships.create(user=user)
+        self.assertEqual(membership.status, Membership.Status.ACTIVE)
+        self.assertEqual(membership.responsibilities, "")
+
+
 class DbConstraintTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user("alice")
@@ -235,6 +244,7 @@ class DbConstraintTests(TestCase):
     def test_check_constraints_match_the_model_choices(self):
         for model, constraint_name, choices in (
             (Membership, "membership_role_valid", Membership.Role.values),
+            (Membership, "membership_status_valid", Membership.Status.values),
             (Task, "task_status_valid", Task.Status.values),
             (Project, "project_status_valid", Project.Status.values),
         ):
@@ -255,6 +265,10 @@ class DbConstraintTests(TestCase):
     def test_database_rejects_unknown_roles(self):
         with self.assertRaises(IntegrityError), transaction.atomic():
             Membership.objects.filter(pk=self.membership.pk).update(role="boss")
+
+    def test_database_rejects_unknown_member_statuses(self):
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Membership.objects.filter(pk=self.membership.pk).update(status="away")
 
     def test_database_rejects_unknown_task_statuses(self):
         with self.assertRaises(IntegrityError), transaction.atomic():

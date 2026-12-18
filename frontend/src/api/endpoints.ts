@@ -1,5 +1,7 @@
 import { request } from './client'
 import type {
+  MemberDetails,
+  MemberUpdateInput,
   Membership,
   MembershipInput,
   ProjectDetailsInput,
@@ -51,7 +53,18 @@ export const deleteProject = (projectId: number) =>
   request<void>('DELETE', `/api/projects/${projectId}`)
 
 export const listMembers = (projectId: number) =>
-  request<Membership[]>('GET', `/api/projects/${projectId}/members`)
+  request<MemberDetails[]>('GET', `/api/projects/${projectId}/members`)
+
+export const updateMember = (
+  projectId: number,
+  memberId: number,
+  payload: MemberUpdateInput,
+) =>
+  request<MemberDetails>(
+    'PATCH',
+    `/api/projects/${projectId}/members/${memberId}`,
+    payload,
+  )
 
 export const addMember = (projectId: number, payload: MembershipInput) =>
   request<Membership>('POST', `/api/projects/${projectId}/members`, payload)

@@ -77,6 +77,20 @@ export const messages = {
       '{name} повече няма да вижда проекта. Задачите, възложени на този участник, остават без изпълнител.',
     noCandidates: 'Няма други потребители за добавяне.',
     alreadyMember: 'Този потребител вече е член на проекта.',
+    details: 'Участник',
+    responsibilities: 'Отговорности',
+    noResponsibilities: 'Все още няма отговорности.',
+    myStatus: 'Моят статус',
+    // Chosen by each participant, so that the others see it.
+    statuses: {
+      active: 'Активен',
+      inactive: 'Неактивен',
+    },
+    tasksCount: 'Възложени задачи: {count}',
+    doneTasks: 'Изпълнени: {count}',
+    lastActivity: 'Последна активност: {date}',
+    noTasks: 'Няма възложени задачи.',
+    openDetails: 'Виж детайлите',
   },
   tasks: {
     title: 'Задачи',

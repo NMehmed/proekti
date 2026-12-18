@@ -42,11 +42,26 @@ export interface ProjectWithRole extends Project {
   last_activity_at: string
 }
 
+export type MemberStatus = 'active' | 'inactive'
+
 export interface Membership {
   id: number
   user: User
   project_id: number
   role: Role
+  // What the lead wrote about the participant's responsibilities.
+  responsibilities: string
+  // Chosen by the participant themself, so that the others see it.
+  status: MemberStatus
+}
+
+// A participant with what they do in the project: a row of the members list.
+export interface MemberDetails extends Membership {
+  task_count: number
+  done_tasks: number
+  // The share of their tasks that are finished, in whole percent.
+  progress: number
+  last_activity_at: string
 }
 
 export interface Task {
@@ -81,6 +96,13 @@ export interface ProjectDetailsInput {
 export interface MembershipInput {
   user_id: number
   role: Role
+}
+
+// Each field has one author: the status is the participant's own say, the
+// responsibilities are the lead's.
+export interface MemberUpdateInput {
+  status?: MemberStatus
+  responsibilities?: string
 }
 
 export interface TaskInput {

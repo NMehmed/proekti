@@ -11,6 +11,7 @@ import {
   List,
   ListItem,
   ListItemAvatar,
+  ListItemButton,
   ListItemText,
   MenuItem,
   Stack,
@@ -26,11 +27,19 @@ import PersonRemove from '@mui/icons-material/PersonRemove'
 import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom'
 import * as api from '../api/endpoints'
 import { errorMessage } from '../api/client'
-import type { Membership, ProjectStatus, User } from '../api/types'
+import type {
+  MemberDetails,
+  MemberStatus,
+  Membership,
+  ProjectStatus,
+  User,
+} from '../api/types'
 import { useLoad } from '../api/useLoad'
 import { useAuth } from '../auth/authContext'
 import { MemberAddDialog } from '../components/MemberAddDialog'
+import { MemberDetailsDialog } from '../components/MemberDetailsDialog'
 import { MemberRemoveDialog } from '../components/MemberRemoveDialog'
+import { MemberStatusChip } from '../components/MemberStatusChip'
 import { PageLoader } from '../components/PageLoader'
 import { ProjectDeleteDialog } from '../components/ProjectDeleteDialog'
 import { ProjectEditDialog } from '../components/ProjectEditDialog'
@@ -43,11 +52,35 @@ import { formatDate, formatMoment } from '../format'
 import { fill, messages } from '../messages'
 
 const projectStatuses: ProjectStatus[] = ['active', 'paused', 'finished']
+const memberStatuses: MemberStatus[] = ['active', 'inactive']
 
 function displayName(user: User, currentUser: User | null): string {
   return currentUser?.id === user.id
     ? `${user.username} ${messages.members.you}`
     : user.username
+}
+
+// The avatar and the two lines of text of a participant's row.
+function MemberSummary({
+  member,
+  currentUser,
+}: {
+  member: MemberDetails
+  currentUser: User | null
+}) {
+  return (
+    <>
+      <ListItemAvatar>
+        <Avatar>{member.user.username.slice(0, 1).toUpperCase()}</Avatar>
+      </ListItemAvatar>
+      <ListItemText
+        primary={displayName(member.user, currentUser)}
+        secondary={member.user.email || undefined}
+        // A long address is cut short instead of running under the chips.
+        slotProps={{ secondary: { noWrap: true } }}
+      />
+    </>
+  )
 }
 
 export function ProjectPage() {
@@ -63,6 +96,9 @@ export function ProjectPage() {
   const [deleting, setDeleting] = useState(false)
   // The participant the lead is about to remove; null when nobody is.
   const [removing, setRemoving] = useState<Membership | null>(null)
+  // The participant whose details the lead is looking at; null when nobody is.
+  const [viewing, setViewing] = useState<MemberDetails | null>(null)
+  const [savingMyStatus, setSavingMyStatus] = useState(false)
 
   const loadProject = useCallback(
     () =>
@@ -85,6 +121,7 @@ export function ProjectPage() {
     project.role !== 'viewer'
   // Only the project's own lead changes or deletes it.
   const ownsProject = project?.role === 'owner'
+  const myMembership = members?.find((member) => member.user.id === user?.id)
 
   async function changeStatus(status: ProjectStatus) {
     setSavingStatus(true)
@@ -96,6 +133,21 @@ export function ProjectPage() {
       setStatusError(errorMessage(reason))
     } finally {
       setSavingStatus(false)
+    }
+  }
+
+  // Each participant picks their own status, so that the others see it.
+  async function changeMyStatus(status: MemberStatus) {
+    if (!myMembership) return
+    setSavingMyStatus(true)
+    setStatusError('')
+    try {
+      await api.updateMember(id, myMembership.id, { status })
+      reload()
+    } catch (reason) {
+      setStatusError(errorMessage(reason))
+    } finally {
+      setSavingMyStatus(false)
     }
   }
 
@@ -219,15 +271,38 @@ export function ProjectPage() {
           <Card>
             <CardHeader
               title={messages.members.title}
+              // The actions drop under the title when the card is too narrow for both.
+              sx={{ flexWrap: 'wrap', rowGap: 1, '& .MuiCardHeader-action': { m: 0 } }}
               action={
-                ownsProject && (
-                  <Button
-                    startIcon={<PersonAdd />}
-                    onClick={() => setAddingMember(true)}
-                  >
-                    {messages.members.add}
-                  </Button>
-                )
+                <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center' }}>
+                  {myMembership && (
+                    <TextField
+                      select
+                      size="small"
+                      label={messages.members.myStatus}
+                      value={myMembership.status}
+                      onChange={(event) =>
+                        changeMyStatus(event.target.value as MemberStatus)
+                      }
+                      disabled={savingMyStatus}
+                      sx={{ minWidth: 150 }}
+                    >
+                      {memberStatuses.map((status) => (
+                        <MenuItem key={status} value={status}>
+                          {messages.members.statuses[status]}
+                        </MenuItem>
+                      ))}
+                    </TextField>
+                  )}
+                  {ownsProject && (
+                    <Button
+                      startIcon={<PersonAdd />}
+                      onClick={() => setAddingMember(true)}
+                    >
+                      {messages.members.add}
+                    </Button>
+                  )}
+                </Stack>
               }
             />
             <Divider />
@@ -239,13 +314,33 @@ export function ProjectPage() {
               </CardContent>
             ) : (
               <List>
-                {members.map((member) => (
-                  <ListItem
-                    key={member.id}
-                    secondaryAction={
-                      <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center' }}>
-                        <RoleChip role={member.role} />
-                        {ownsProject && member.role !== 'owner' && (
+                {members.map((member) => {
+                  const removable = ownsProject && member.role !== 'owner'
+                  return (
+                    <ListItem
+                      key={member.id}
+                      // The lead opens a participant's details by pressing their row.
+                      disableGutters={ownsProject}
+                      sx={{ gap: 1.5, pr: 0, ...(ownsProject && { pl: 0 }) }}
+                    >
+                      {ownsProject ? (
+                        <ListItemButton
+                          onClick={() => setViewing(member)}
+                          sx={{ flex: '1 1 auto', minWidth: 0, pr: 0 }}
+                        >
+                          <MemberSummary member={member} currentUser={user} />
+                        </ListItemButton>
+                      ) : (
+                        <Box sx={{ flex: '1 1 auto', minWidth: 0 }}>
+                          <MemberSummary member={member} currentUser={user} />
+                        </Box>
+                      )}
+                      <Stack spacing={0.5} sx={{ alignItems: 'flex-end' }}>
+                        <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                          <RoleChip role={member.role} />
+                          <MemberStatusChip status={member.status} />
+                        </Stack>
+                        {removable && (
                           <Button
                             color="error"
                             size="small"
@@ -256,19 +351,9 @@ export function ProjectPage() {
                           </Button>
                         )}
                       </Stack>
-                    }
-                  >
-                    <ListItemAvatar>
-                      <Avatar>
-                        {member.user.username.slice(0, 1).toUpperCase()}
-                      </Avatar>
-                    </ListItemAvatar>
-                    <ListItemText
-                      primary={displayName(member.user, user)}
-                      secondary={member.user.email || undefined}
-                    />
-                  </ListItem>
-                ))}
+                    </ListItem>
+                  )
+                })}
               </List>
             )}
           </Card>
@@ -335,6 +420,14 @@ export function ProjectPage() {
           member={removing}
           onClose={() => setRemoving(null)}
           onRemoved={reload}
+        />
+      )}
+      {viewing && (
+        <MemberDetailsDialog
+          member={viewing}
+          tasks={tasks ?? []}
+          onClose={() => setViewing(null)}
+          onSaved={reload}
         />
       )}
       <TaskCreateDialog

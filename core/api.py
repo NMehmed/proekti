@@ -66,6 +66,11 @@ def project_with_role(
     }
 
 
+def share_in_percent(done: int, total: int) -> int:
+    """The share of finished work, in whole percent."""
+    return round(100 * done / total) if total else 0
+
+
 def project_progress(project_ids) -> dict:
     """How far along each project is, by id: its finished tasks as a share of all."""
     progress = {}
@@ -76,8 +81,44 @@ def project_progress(project_ids) -> dict:
             total=Count("pk"), done=Count("pk", filter=Q(status=Task.Status.DONE))
         )
     ):
-        progress[counts["project_id"]] = round(100 * counts["done"] / counts["total"])
+        progress[counts["project_id"]] = share_in_percent(
+            counts["done"], counts["total"]
+        )
     return progress
+
+
+def member_task_counts(project_id: int) -> dict:
+    """What each participant has on their plate in a project, by user id:
+    the tasks, the finished ones and when one of them last changed."""
+    counts = {}
+    for row in (
+        Task.objects.filter(project_id=project_id, assignee__isnull=False)
+        .values("assignee_id")
+        .annotate(
+            total=Count("pk"),
+            done=Count("pk", filter=Q(status=Task.Status.DONE)),
+            last_change=Max("updated_at"),
+        )
+    ):
+        counts[row["assignee_id"]] = (row["total"], row["done"], row["last_change"])
+    return counts
+
+
+def member_details(membership: Membership, plate=None) -> dict:
+    """A participant as the members list shows them, with their tasks and activity."""
+    total, done, last_change = plate or (0, 0, None)
+    if last_change:
+        activity = max(last_change, membership.created_at)
+    else:
+        # Somebody without tasks was last active when they were added.
+        activity = membership.created_at
+    return {
+        **schemas.MembershipOut.model_validate(membership).model_dump(),
+        "task_count": total,
+        "done_tasks": done,
+        "progress": share_in_percent(done, total),
+        "last_activity_at": activity,
+    }
 
 
 def project_last_activity(project_ids) -> dict:
@@ -280,14 +321,18 @@ def delete_project(request, project_id: int):
     return 204, None
 
 
-@projects_router.get("/{project_id}/members", response=list[schemas.MembershipOut])
+@projects_router.get("/{project_id}/members", response=list[schemas.MemberDetailsOut])
 def list_members(request, project_id: int):
     visible_project(request, project_id)
-    return (
-        Membership.objects.filter(project_id=project_id)
-        .select_related("user")
-        .order_by("user__username")
-    )
+    counts = member_task_counts(project_id)
+    return [
+        member_details(membership, counts.get(membership.user_id))
+        for membership in (
+            Membership.objects.filter(project_id=project_id)
+            .select_related("user")
+            .order_by("user__username")
+        )
+    ]
 
 
 @projects_router.post("/{project_id}/members", response={201: schemas.MembershipOut})
@@ -326,6 +371,33 @@ def remove_member(request, project_id: int, member_id: int):
     # A participant leaving is something that happened in the project.
     Project.objects.filter(pk=project_id).update(updated_at=timezone.now())
     return 204, None
+
+
+@projects_router.patch(
+    "/{project_id}/members/{member_id}", response=schemas.MemberDetailsOut
+)
+def update_member(
+    request, project_id: int, member_id: int, payload: schemas.MemberUpdateIn
+):
+    mine = membership_or_404(request, project_id)
+    try:
+        member = Membership.objects.select_related("user").get(
+            pk=member_id, project_id=project_id
+        )
+    except Membership.DoesNotExist:
+        raise HttpError(404, "Member not found.") from None
+    changes = payload.model_dump(exclude_none=True)
+    # Each field has one author: the status is the participant's own say,
+    # the responsibilities are the lead's.
+    if "status" in changes and member.pk != mine.pk:
+        raise HttpError(403, "Only participants can change their own status.")
+    if "responsibilities" in changes and mine.role != Membership.Role.OWNER:
+        raise HttpError(403, "Only the project lead can set responsibilities.")
+    if changes:
+        for field, value in changes.items():
+            setattr(member, field, value)
+        member.save(update_fields=list(changes))
+    return member_details(member, member_task_counts(project_id).get(member.user_id))
 
 
 @projects_router.get("/{project_id}/tasks", response=list[schemas.TaskOut])

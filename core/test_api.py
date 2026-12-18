@@ -623,6 +623,14 @@ class ProjectApiTests(TestCase):
                 "user": user_json(self.owner),
                 "project_id": self.project.pk,
                 "role": "owner",
+                "responsibilities": "",
+                "status": "active",
+                "task_count": 0,
+                "done_tasks": 0,
+                "progress": 0,
+                "last_activity_at": api_timestamp(
+                    Membership.objects.get(user=self.owner).created_at
+                ),
             },
         )
 
@@ -645,6 +653,8 @@ class ProjectApiTests(TestCase):
                         "user": user_json(self.outsider),
                         "project_id": self.project.pk,
                         "role": role,
+                        "responsibilities": "",
+                        "status": "active",
                     },
                 )
 
@@ -730,6 +740,101 @@ class ProjectApiTests(TestCase):
         self.client.delete(self.member_url(self.member))
         self.project.refresh_from_db()
         self.assertGreater(self.project.updated_at, start)
+
+    def patch_member(self, user, payload):
+        url = self.member_url(user)
+        return self.client.patch(url, payload, content_type="application/json")
+
+    def test_lists_each_participant_with_their_tasks_and_last_activity(self):
+        start = datetime(2026, 1, 1, 12, 0, 0, 500000, tzinfo=timezone.utc)
+        day = timedelta(days=1)
+        Membership.objects.filter(project=self.project, user=self.member).update(
+            created_at=start
+        )
+        # Three tasks, one of them finished, the last change three days later.
+        for number, (status, later) in enumerate((("todo", 1), ("done", 2), ("todo", 3))):
+            task = Task.objects.create(
+                project=self.project,
+                title=f"Task {number}",
+                assignee=self.member,
+                status=status,
+            )
+            Task.objects.filter(pk=task.pk).update(updated_at=start + later * day)
+        self.login_as(self.owner)
+        by_name = {
+            member["user"]["username"]: member
+            for member in self.client.get(self.members_url()).json()
+        }
+        carol = by_name["carol"]
+        self.assertEqual(
+            (carol["task_count"], carol["done_tasks"], carol["progress"]), (3, 1, 33)
+        )
+        self.assertEqual(carol["last_activity_at"], api_timestamp(start + 3 * day))
+        self.assertEqual(carol["status"], "active")
+        self.assertEqual(carol["responsibilities"], "")
+        # Somebody without tasks was last active when they were added.
+        dave = by_name["dave"]
+        self.assertEqual(
+            (dave["task_count"], dave["done_tasks"], dave["progress"]), (0, 0, 0)
+        )
+        added = Membership.objects.get(project=self.project, user=self.viewer).created_at
+        self.assertEqual(dave["last_activity_at"], api_timestamp(added))
+
+    def test_the_lead_sets_what_a_participant_is_responsible_for(self):
+        self.login_as(self.owner)
+        response = self.patch_member(self.member, {"responsibilities": "Front end"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["responsibilities"], "Front end")
+        membership = self.project.memberships.get(user=self.member)
+        self.assertEqual(membership.responsibilities, "Front end")
+
+    def test_a_participant_sets_their_own_status_and_the_others_see_it(self):
+        self.login_as(self.member)
+        response = self.patch_member(self.member, {"status": "inactive"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "inactive")
+        self.login_as(self.owner)
+        statuses = {
+            member["user"]["username"]: member["status"]
+            for member in self.client.get(self.members_url()).json()
+        }
+        self.assertEqual(statuses["carol"], "inactive")
+
+    def test_nobody_changes_another_participants_status(self):
+        for user, target, expected in (
+            (self.owner, self.member, 403),
+            (self.member, self.viewer, 403),
+            (self.outsider, self.member, 404),
+        ):
+            with self.subTest(user=user.username):
+                self.login_as(user)
+                response = self.patch_member(target, {"status": "inactive"})
+                self.assertEqual(response.status_code, expected)
+        self.assertEqual(self.project.memberships.get(user=self.member).status, "active")
+        self.assertEqual(self.project.memberships.get(user=self.viewer).status, "active")
+
+    def test_only_the_project_lead_sets_responsibilities(self):
+        for user, expected in (
+            (self.admin, 403),
+            (self.member, 403),
+            (self.viewer, 403),
+            (self.outsider, 404),
+        ):
+            with self.subTest(user=user.username):
+                self.login_as(user)
+                # Each tries it on somebody who is in the project.
+                target = self.member if user is self.outsider else user
+                response = self.patch_member(target, {"responsibilities": "Everything"})
+                self.assertEqual(response.status_code, expected)
+        self.assertFalse(Membership.objects.exclude(responsibilities="").exists())
+
+    def test_rejects_an_unknown_participant_status(self):
+        self.login_as(self.member)
+        response = self.patch_member(self.member, {"status": "away"})
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"][0]["loc"], ["body", "payload", "status"]
+        )
 
     def test_rejects_adding_someone_who_is_already_a_member(self):
         self.login_as(self.owner)

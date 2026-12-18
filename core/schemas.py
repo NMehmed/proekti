@@ -106,6 +106,27 @@ class MembershipOut(Schema):
     user: UserOut
     project_id: int
     role: Membership.Role
+    responsibilities: str
+    status: Membership.Status
+
+
+class MemberUpdateIn(Schema):
+    """What may change on a participant: their status by themselves, their
+    responsibilities by the lead. Each field is optional."""
+
+    status: Membership.Status | None = None
+    responsibilities: str | None = Field(default=None, max_length=2000)
+
+
+class MemberDetailsOut(MembershipOut):
+    """A participant with what they do in the project: a row of the members list."""
+
+    task_count: int
+    done_tasks: int
+    # The share of their tasks that are finished, in whole percent.
+    progress: int
+    # When a task of theirs last changed, or else when they were added.
+    last_activity_at: datetime
 
 
 class TaskIn(Schema):
