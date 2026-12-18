@@ -9,6 +9,7 @@ export const messages = {
     cancel: 'Отказ',
     save: 'Запази',
     add: 'Добави',
+    delete: 'Изтрий',
     networkError: 'Няма връзка със сървъра. Опитайте отново.',
     forbidden: 'Нямате право за това действие.',
     notFound: 'Търсеното не е намерено.',
@@ -32,6 +33,11 @@ export const messages = {
   projects: {
     title: 'Проекти',
     create: 'Нов проект',
+    edit: 'Редактирай проект',
+    delete: 'Изтрий проект',
+    deleteTitle: 'Да се изтрие ли проектът?',
+    deleteQuestion:
+      'Проектът „{name}“ се изтрия завинаги заедно със задачите си. Това не може да се отмени.',
     leadsOnly: 'Проекти създават само ръководители.',
     name: 'Име',
     description: 'Описание',
@@ -41,6 +47,22 @@ export const messages = {
     noneYet: 'Все още не си добавен в проект. Ръководителят на проекта те добавя.',
     createdOn: 'Създаден на {date}',
     dueOn: 'Краен срок: {date}',
+    lastActivity: 'Последна активност: {date}',
+    lead: 'Ръководител: {name}',
+    noLead: 'Без ръководител',
+    status: 'Статус',
+    overdue: 'Просрочен',
+    progress: 'Изпълнение: {percent}%',
+    filterLabel: 'Филтър',
+    // The filters of the list, named in the plural; "overdue" cuts across the statuses.
+    filters: {
+      all: 'Всички',
+      active: 'Активни',
+      finished: 'Завършени',
+      paused: 'На пауза',
+      overdue: 'Просрочени',
+    },
+    noneInFilter: 'Няма проекти в тази група.',
   },
   members: {
     title: 'Членове',
@@ -73,6 +95,11 @@ export const messages = {
     todo: 'Да се направи',
     in_progress: 'В процес',
     done: 'Готово',
+  },
+  projectStatuses: {
+    active: 'Активен',
+    paused: 'На пауза',
+    finished: 'Завършен',
   },
   notFound: {
     title: 'Страницата не е намерена',

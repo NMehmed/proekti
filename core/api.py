@@ -1,7 +1,9 @@
+from datetime import date
+
 from django.contrib.auth import authenticate, get_user_model, login, logout
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import F
+from django.db.models import Count, Max, Q
 from django.middleware.csrf import get_token
 from ninja import NinjaAPI, Router
 from ninja.errors import HttpError
@@ -50,8 +52,81 @@ def membership_or_404(request, project_id: int) -> Membership:
         raise HttpError(404, "Project not found.") from None
 
 
-def project_with_role(project: Project, role: str) -> dict:
-    return {**schemas.ProjectOut.model_validate(project).model_dump(), "role": role}
+def project_with_role(
+    project: Project, role, lead=None, progress=0, last_activity=None
+) -> dict:
+    """A project as one user sees it: their role in it, the lead, how far it is."""
+    return {
+        **schemas.ProjectOut.model_validate(project).model_dump(),
+        "role": role,
+        "lead": {"id": lead.pk, "username": lead.username} if lead else None,
+        "progress": progress,
+        "last_activity_at": last_activity,
+    }
+
+
+def project_progress(project_ids) -> dict:
+    """How far along each project is, by id: its finished tasks as a share of all."""
+    progress = {}
+    for counts in (
+        Task.objects.filter(project_id__in=project_ids)
+        .values("project_id")
+        .annotate(
+            total=Count("pk"), done=Count("pk", filter=Q(status=Task.Status.DONE))
+        )
+    ):
+        progress[counts["project_id"]] = round(100 * counts["done"] / counts["total"])
+    return progress
+
+
+def project_last_activity(project_ids) -> dict:
+    """When something last happened in each project, by id.
+
+    That is the project's own last save, or else a task being made or changed,
+    or else a participant being added.
+    """
+    latest = dict(
+        Project.objects.filter(pk__in=project_ids).values_list("pk", "updated_at")
+    )
+    for model, moment in ((Task, "updated_at"), (Membership, "created_at")):
+        for project_id, happened in (
+            model.objects.filter(project_id__in=project_ids)
+            .values_list("project_id")
+            .annotate(happened=Max(moment))
+        ):
+            latest[project_id] = max(latest[project_id], happened)
+    return latest
+
+
+def project_leads(project_ids) -> dict:
+    """The lead of each project by id: its owner, or else whoever made it."""
+    leads = {}
+    for membership in (
+        Membership.objects.filter(project_id__in=project_ids, role=Membership.Role.OWNER)
+        .select_related("user")
+        .order_by("pk")
+    ):
+        leads.setdefault(membership.project_id, membership.user)
+    for project in Project.objects.filter(pk__in=project_ids).select_related("created_by"):
+        leads.setdefault(project.pk, project.created_by)
+    return leads
+
+
+def visible_project(request, project_id: int):
+    """The project and the user's membership in it; a lead may look into any project."""
+    membership = (
+        Membership.objects.select_related("project")
+        .filter(project_id=project_id, user=request.auth)
+        .first()
+    )
+    if membership is not None:
+        return membership.project, membership
+    if request.auth.is_project_lead:
+        try:
+            return Project.objects.get(pk=project_id), None
+        except Project.DoesNotExist:
+            pass
+    raise HttpError(404, "Project not found.") from None
 
 
 def renamed_validation_error(
@@ -120,11 +195,27 @@ def list_users(request):
 
 @projects_router.get("", response=list[schemas.ProjectWithRoleOut])
 def list_projects(request):
-    return (
-        Project.objects.filter(memberships__user=request.auth)
-        .annotate(role=F("memberships__role"))
-        .order_by("name")
-    )
+    if request.auth.is_project_lead:
+        # A lead follows the whole platform, also the projects they are not in.
+        projects = list(Project.objects.order_by("name"))
+    else:
+        projects = list(
+            Project.objects.filter(memberships__user=request.auth).order_by("name")
+        )
+    my_roles = {m.project_id: m.role for m in request.auth.memberships.all()}
+    leads = project_leads([project.pk for project in projects])
+    progress = project_progress([project.pk for project in projects])
+    activity = project_last_activity([project.pk for project in projects])
+    return [
+        project_with_role(
+            project,
+            my_roles.get(project.pk),
+            leads.get(project.pk),
+            progress.get(project.pk, 0),
+            activity.get(project.pk),
+        )
+        for project in projects
+    ]
 
 
 @projects_router.post("", response={201: schemas.ProjectWithRoleOut})
@@ -133,18 +224,64 @@ def create_project(request, payload: schemas.ProjectIn):
         raise HttpError(403, "Only project leads can create projects.")
     # Project.save() makes the creator the owner.
     project = Project.objects.create(**payload.model_dump(), created_by=request.auth)
-    return 201, project_with_role(project, Membership.Role.OWNER)
+    return 201, project_with_role(
+        project, Membership.Role.OWNER, request.auth, last_activity=project.updated_at
+    )
 
 
 @projects_router.get("/{project_id}", response=schemas.ProjectWithRoleOut)
 def get_project(request, project_id: int):
+    project, membership = visible_project(request, project_id)
+    lead = project_leads([project.pk]).get(project.pk)
+    role = membership.role if membership else None
+    progress = project_progress([project.pk]).get(project.pk, 0)
+    activity = project_last_activity([project.pk]).get(project.pk)
+    return project_with_role(project, role, lead, progress, activity)
+
+
+@projects_router.patch("/{project_id}", response=schemas.ProjectWithRoleOut)
+def update_project(request, project_id: int, payload: schemas.ProjectUpdateIn):
     membership = membership_or_404(request, project_id)
-    return project_with_role(membership.project, membership.role)
+    if membership.role != Membership.Role.OWNER:
+        raise HttpError(403, "Only the project lead can change the project.")
+    project = membership.project
+    changes = payload.model_dump(exclude_none=True)
+    # A deadline that has already passed may stay, but cannot be chosen anew.
+    if (
+        "due_date" in changes
+        and changes["due_date"] != project.due_date
+        and changes["due_date"] < date.today()
+    ):
+        raise DjangoValidationError(
+            {"due_date": ["The due date cannot be in the past."]}
+        )
+    if changes:
+        for field, value in changes.items():
+            setattr(project, field, value)
+        # Saving counts as activity, so the moment goes into the same update.
+        project.save(update_fields=[*changes, "updated_at"])
+    return project_with_role(
+        project,
+        membership.role,
+        project_leads([project.pk]).get(project.pk),
+        project_progress([project.pk]).get(project.pk, 0),
+        project_last_activity([project.pk]).get(project.pk),
+    )
+
+
+@projects_router.delete("/{project_id}", response={204: None})
+def delete_project(request, project_id: int):
+    membership = membership_or_404(request, project_id)
+    if not membership.has_perm(Membership.Permission.DELETE_PROJECT):
+        raise HttpError(403, "Only the project lead can delete the project.")
+    # Tasks and memberships go with the project; the people stay.
+    membership.project.delete()
+    return 204, None
 
 
 @projects_router.get("/{project_id}/members", response=list[schemas.MembershipOut])
 def list_members(request, project_id: int):
-    membership_or_404(request, project_id)
+    visible_project(request, project_id)
     return (
         Membership.objects.filter(project_id=project_id)
         .select_related("user")
@@ -171,7 +308,7 @@ def add_member(request, project_id: int, payload: schemas.MembershipIn):
 
 @projects_router.get("/{project_id}/tasks", response=list[schemas.TaskOut])
 def list_tasks(request, project_id: int):
-    membership_or_404(request, project_id)
+    visible_project(request, project_id)
     return (
         Task.objects.filter(project_id=project_id)
         .select_related("assignee")
