@@ -8,6 +8,7 @@ export const messages = {
     retry: 'Опитай отново',
     cancel: 'Отказ',
     save: 'Запази',
+    close: 'Затвори',
     add: 'Добави',
     delete: 'Изтрий',
     networkError: 'Няма връзка със сървъра. Опитайте отново.',
@@ -112,6 +113,8 @@ export const messages = {
     noAssignee: 'Без изпълнител',
     status: 'Статус',
     dueDate: 'Краен срок',
+    details: 'Задача',
+    noDescription: 'Няма описание.',
     empty: 'Все още няма задачи.',
   },
   roles: {

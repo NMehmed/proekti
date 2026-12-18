@@ -45,6 +45,8 @@ Anyone can register, which only creates a profile: a new user sees no project un
 
 Only the lead of a project adds and removes its participants. A removed participant keeps no access; the tasks assigned to them stay in the project without an assignee.
 
+Only the lead of a project adds its tasks and assigns them. The other participants work on the tasks and cannot add any.
+
 Only project leads can create projects. An administrator marks them in the Django admin: open `Users`, open the user, tick "Is project lead" and save. The first administrator is made with `venv/Scripts/python manage.py createsuperuser`.
 
 Five wrong passwords in a row lock a username for 15 minutes. The limits are `LOGIN_FAILURE_LIMIT` and `LOGIN_FAILURE_WINDOW` in `config/settings.py`. The count is kept in the cache, so servers running several processes need a cache they share.
