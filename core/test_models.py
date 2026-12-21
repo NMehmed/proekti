@@ -145,6 +145,17 @@ class TaskAssignmentTests(TestCase):
         task.refresh_from_db()
         self.assertIsNone(task.assignee)
 
+    def test_a_task_that_is_not_done_never_waits_for_a_review(self):
+        task = Task.objects.create(project=self.project, title="Spec", status="done")
+        task.review_requested_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        task.save()
+        task.refresh_from_db()
+        self.assertIsNotNone(task.review_requested_at)
+        task.status = Task.Status.IN_PROGRESS
+        task.save(update_fields=["status"])
+        task.refresh_from_db()
+        self.assertIsNone(task.review_requested_at)
+
 
 class RolePermissionTests(TestCase):
     def membership(self, role):

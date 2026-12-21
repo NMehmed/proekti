@@ -91,6 +91,10 @@ export const updateTask = (
   payload: TaskUpdateInput,
 ) => request<Task>('PATCH', `/api/projects/${projectId}/tasks/${taskId}`, payload)
 
+// Sends a finished task to the lead for review; for the person it is assigned to.
+export const sendTaskForReview = (projectId: number, taskId: number) =>
+  request<Task>('POST', `/api/projects/${projectId}/tasks/${taskId}/review`)
+
 // Deletes a task; for the lead of the project.
 export const deleteTask = (projectId: number, taskId: number) =>
   request<void>('DELETE', `/api/projects/${projectId}/tasks/${taskId}`)

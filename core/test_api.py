@@ -1062,6 +1062,7 @@ class ProjectApiTests(TestCase):
                 "status": "in_progress",
                 "due_date": "2026-12-31",
                 "assignee": user_json(self.viewer),
+                "review_requested_at": None,
             },
         )
 
@@ -1208,6 +1209,120 @@ class ProjectApiTests(TestCase):
         )
         self.assertEqual(carol["last_activity_at"], api_timestamp(task.updated_at))
 
+    def review_url(self, task):
+        return self.task_url(task) + "/review"
+
+    def test_the_assignee_sends_a_finished_task_for_review(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member, status="done"
+        )
+        self.login_as(self.member)
+        response = self.client.post(self.review_url(task))
+        task.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNotNone(task.review_requested_at)
+        self.assertEqual(
+            response.json()["review_requested_at"],
+            api_timestamp(task.review_requested_at),
+        )
+        # Sending is something that happened in the task and in the project.
+        self.assertGreaterEqual(task.updated_at, task.review_requested_at)
+        self.login_as(self.owner)
+        tasks = self.client.get(self.tasks_url()).json()
+        self.assertEqual(
+            [row["title"] for row in tasks if row["review_requested_at"]], ["Spec"]
+        )
+        detail = self.client.get(self.project_url()).json()
+        self.assertEqual(detail["last_activity_at"], api_timestamp(task.updated_at))
+
+    def test_only_the_assignee_sends_a_task_for_review(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member, status="done"
+        )
+        nobodys = Task.objects.create(
+            project=self.project, title="Nobodys", status="done"
+        )
+        for user, target, expected in (
+            # The lead looks at what waits and sends nothing.
+            (self.owner, task, 403),
+            (self.admin, task, 403),
+            (self.viewer, task, 403),
+            (self.member, nobodys, 403),
+            (self.outsider, task, 403),
+            (self.stranger, task, 404),
+        ):
+            with self.subTest(user=user.username, task=target.title):
+                self.login_as(user)
+                response = self.client.post(self.review_url(target))
+                self.assertEqual(response.status_code, expected)
+        self.assertFalse(Task.objects.exclude(review_requested_at=None).exists())
+
+    def test_a_viewer_who_is_the_assignee_does_not_send_a_task_for_review(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.viewer, status="done"
+        )
+        self.login_as(self.viewer)
+        response = self.client.post(self.review_url(task))
+        self.assertEqual(response.status_code, 403)
+        task.refresh_from_db()
+        self.assertIsNone(task.review_requested_at)
+
+    def test_only_a_finished_task_is_sent_for_review(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        self.login_as(self.member)
+        response = self.client.post(self.review_url(task))
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(
+            response.json(), {"detail": "Finish the task before sending it for review."}
+        )
+        task.refresh_from_db()
+        self.assertIsNone(task.review_requested_at)
+
+    def test_sending_a_task_twice_keeps_the_first_moment(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member, status="done"
+        )
+        self.login_as(self.member)
+        self.client.post(self.review_url(task))
+        task.refresh_from_db()
+        first = task.review_requested_at
+        self.client.post(self.review_url(task))
+        task.refresh_from_db()
+        self.assertEqual(task.review_requested_at, first)
+
+    def test_a_task_taken_back_no_longer_waits_for_a_review(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member, status="done"
+        )
+        self.login_as(self.member)
+        self.client.post(self.review_url(task))
+        # The lead correcting the text leaves it waiting.
+        self.login_as(self.owner)
+        self.patch_task(task, {"title": "Spec, second draft"})
+        task.refresh_from_db()
+        self.assertIsNotNone(task.review_requested_at)
+        # Taking it out of "done" takes it back from the lead, whoever does that.
+        for user, status in ((self.owner, "todo"), (self.member, "in_progress")):
+            with self.subTest(user=user.username):
+                task.status = "done"
+                task.review_requested_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+                task.save()
+                self.login_as(user)
+                response = self.patch_task(task, {"status": status})
+                self.assertEqual(response.status_code, 200)
+                self.assertIsNone(response.json()["review_requested_at"])
+        task.refresh_from_db()
+        self.assertIsNone(task.review_requested_at)
+
+    def test_an_anonymous_request_to_send_a_task_for_review_is_refused(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member, status="done"
+        )
+        response = Client().post(self.review_url(task))
+        self.assertEqual(response.status_code, 401)
+
     def test_an_anonymous_request_to_delete_a_task_is_refused(self):
         task = Task.objects.create(
             project=self.project, title="Spec", assignee=self.member
@@ -1247,6 +1362,7 @@ class ProjectApiTests(TestCase):
                 "due_date": later.isoformat(),
                 "assignee": user_json(self.viewer),
                 "created_at": api_timestamp(task.created_at),
+                "review_requested_at": None,
             },
         )
 

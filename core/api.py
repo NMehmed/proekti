@@ -531,6 +531,35 @@ def update_task(request, project_id: int, task_id: int, payload: schemas.TaskUpd
     return task
 
 
+@projects_router.post(
+    "/{project_id}/tasks/{task_id}/review", response=schemas.TaskOut
+)
+def send_task_for_review(request, project_id: int, task_id: int):
+    """The assignee hands a finished task to the lead, who then finds it waiting."""
+    membership = acting_membership(request, project_id)
+    try:
+        task = Task.objects.select_related("assignee").get(
+            pk=task_id, project_id=project_id
+        )
+    except Task.DoesNotExist:
+        raise HttpError(404, "Task not found.") from None
+    # Sending is working on the task, which a viewer may not, and only the
+    # assignee speaks for the work.
+    if task.assignee_id != request.auth.pk or not membership.has_perm(
+        Membership.Permission.CHANGE_TASK
+    ):
+        raise HttpError(403, "Only the assignee can send a task for review.")
+    if task.status != Task.Status.DONE:
+        raise HttpError(409, "Finish the task before sending it for review.")
+    if task.review_requested_at is not None:
+        # It is already waiting; the first moment stays.
+        return task
+    task.review_requested_at = timezone.now()
+    # updated_at moves only when it is named here; it makes the sending an activity.
+    task.save(update_fields=["review_requested_at", "updated_at"])
+    return task
+
+
 @projects_router.delete("/{project_id}/tasks/{task_id}", response={204: None})
 def delete_task(request, project_id: int, task_id: int):
     membership = acting_membership(request, project_id)

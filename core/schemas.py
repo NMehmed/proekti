@@ -210,3 +210,4 @@ class TaskOut(Schema):
     assignee: UserOut | None
     created_at: datetime
     updated_at: datetime
+    review_requested_at: datetime | None
