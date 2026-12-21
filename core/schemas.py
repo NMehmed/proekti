@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from typing import Literal
 
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -211,3 +212,36 @@ class TaskOut(Schema):
     created_at: datetime
     updated_at: datetime
     review_requested_at: datetime | None
+    # An empty decision is no decision yet.
+    review_decision: Literal["", Task.Review.APPROVED, Task.Review.RETURNED]
+    review_decided_at: datetime | None
+
+
+class TaskDecisionIn(Schema):
+    """The lead's answer to a task that waits for review; a return says what to correct."""
+
+    decision: Task.Review
+    comment: str = Field(default="", max_length=2000)
+
+    @field_validator("comment", mode="before")
+    @classmethod
+    def cut_space(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+class TaskCommentIn(Schema):
+    text: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("text", mode="before")
+    @classmethod
+    def cut_space(cls, value):
+        # A comment of spaces is no comment.
+        return value.strip() if isinstance(value, str) else value
+
+
+class TaskCommentOut(Schema):
+    id: int
+    task_id: int
+    author: UserOut
+    text: str
+    created_at: datetime

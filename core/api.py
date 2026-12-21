@@ -12,7 +12,7 @@ from ninja.security import django_auth
 from ninja.utils import check_csrf
 
 from . import login_attempts, schemas
-from .models import Membership, Project, Task
+from .models import Membership, Project, Task, TaskComment
 
 User = get_user_model()
 
@@ -558,6 +558,96 @@ def send_task_for_review(request, project_id: int, task_id: int):
     # updated_at moves only when it is named here; it makes the sending an activity.
     task.save(update_fields=["review_requested_at", "updated_at"])
     return task
+
+
+@projects_router.post(
+    "/{project_id}/tasks/{task_id}/review/decision", response=schemas.TaskOut
+)
+def decide_about_task(
+    request, project_id: int, task_id: int, payload: schemas.TaskDecisionIn
+):
+    """The lead's answer to a task that waits: approved, or returned for correction."""
+    membership = acting_membership(request, project_id)
+    try:
+        task = Task.objects.select_related("assignee").get(
+            pk=task_id, project_id=project_id
+        )
+    except Task.DoesNotExist:
+        raise HttpError(404, "Task not found.") from None
+    if not membership.has_perm(Membership.Permission.REVIEW_TASK):
+        raise HttpError(403, "Only the project lead can decide about a sent task.")
+    if task.review_requested_at is None:
+        raise HttpError(409, "The task was not sent for review.")
+    returned = payload.decision == Task.Review.RETURNED
+    if returned and not payload.comment:
+        raise DjangoValidationError({"comment": ["Say what has to be corrected."]})
+    task.review_requested_at = None
+    task.review_decision = payload.decision
+    task.review_decided_at = timezone.now()
+    fields = [
+        "review_requested_at",
+        "review_decision",
+        "review_decided_at",
+        # updated_at moves only when it is named here; the decision is an activity.
+        "updated_at",
+    ]
+    if returned:
+        # A task that comes back is worked on again.
+        task.status = Task.Status.IN_PROGRESS
+        fields.append("status")
+    # The decision and the note that belongs to it go together.
+    with transaction.atomic():
+        task.save(update_fields=fields)
+        if payload.comment:
+            TaskComment.objects.create(
+                task=task, author=request.auth, text=payload.comment
+            )
+    return task
+
+
+@projects_router.get(
+    "/{project_id}/tasks/{task_id}/comments", response=list[schemas.TaskCommentOut]
+)
+def list_task_comments(request, project_id: int, task_id: int):
+    _, requester = visible_project(request, project_id)
+    try:
+        task = Task.objects.get(pk=task_id, project_id=project_id)
+    except Task.DoesNotExist:
+        raise HttpError(404, "Task not found.") from None
+    comments = TaskComment.objects.filter(task=task).select_related("author")
+    rows = [
+        schemas.TaskCommentOut.model_validate(comment).model_dump()
+        for comment in comments
+    ]
+    if requester is None:
+        # A lead who is not in the project does not get the authors' emails.
+        return without_emails(rows, "author")
+    return rows
+
+
+@projects_router.post(
+    "/{project_id}/tasks/{task_id}/comments", response={201: schemas.TaskCommentOut}
+)
+def add_task_comment(
+    request, project_id: int, task_id: int, payload: schemas.TaskCommentIn
+):
+    """Says something about a task; whoever may work on tasks in the project may."""
+    membership = acting_membership(request, project_id)
+    try:
+        task = Task.objects.get(pk=task_id, project_id=project_id)
+    except Task.DoesNotExist:
+        raise HttpError(404, "Task not found.") from None
+    if not membership.has_perm(Membership.Permission.CHANGE_TASK):
+        raise HttpError(403, "Only participants can comment on a task.")
+    # A comment is something that happened in the task, and so in the project.
+    with transaction.atomic():
+        comment = TaskComment.objects.create(
+            task=task, author=request.auth, text=payload.text
+        )
+        Task.objects.filter(pk=task.pk).update(updated_at=timezone.now())
+    # Set by hand, so that the answer does not ask for the author again.
+    comment.author = request.auth
+    return 201, comment
 
 
 @projects_router.delete("/{project_id}/tasks/{task_id}", response={204: None})

@@ -470,7 +470,7 @@ export function ProjectPage() {
                           />
                         </ListItemButton>
                         <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-                          {task.review_requested_at && <TaskReviewChip />}
+                          <TaskReviewChip task={task} />
                           <StatusChip status={task.status} />
                         </Stack>
                       </ListItem>
@@ -531,6 +531,8 @@ export function ProjectPage() {
               project?.role !== 'viewer' &&
               viewingTask.assignee?.id === user?.id
             }
+            // Whoever is in the project and does not only watch may comment.
+            canComment={project?.role !== null && project?.role !== 'viewer'}
             onClose={() => setViewingTask(null)}
             onSaved={reload}
           />

@@ -1,14 +1,10 @@
 import Chip from '@mui/material/Chip'
-import { messages } from '../messages'
+import type { Task } from '../api/types'
+import { reviewMarkOf } from '../taskReview'
 
-// Stands on a task that its assignee has sent to the lead and that waits there.
-export function TaskReviewChip() {
-  return (
-    <Chip
-      size="small"
-      color="info"
-      variant="outlined"
-      label={messages.tasks.filters.review}
-    />
-  )
+// Stands on a task that waits for the lead, or that the lead has decided about.
+export function TaskReviewChip({ task }: { task: Task }) {
+  const mark = reviewMarkOf(task)
+  if (!mark) return null
+  return <Chip size="small" color={mark.color} variant="outlined" label={mark.label} />
 }
