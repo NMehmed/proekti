@@ -234,7 +234,9 @@ export function ProjectPage() {
             </Stack>
             <Typography color="text.secondary" sx={{ mt: 0.5 }}>
               {project.lead
-                ? fill(messages.projects.lead, { name: project.lead.username })
+                ? fill(messages.projects.lead, {
+                    name: nameWithUsername(project.lead),
+                  })
                 : messages.projects.noLead}
             </Typography>
             {project.description && (

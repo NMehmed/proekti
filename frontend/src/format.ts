@@ -4,7 +4,8 @@ const momentFormat = new Intl.DateTimeFormat('bg-BG', {
   timeStyle: 'short',
 })
 
-export function formatDateTime(iso: string): string {
+// The day of a moment, without its time.
+export function formatDay(iso: string): string {
   const date = new Date(iso)
   return Number.isNaN(date.getTime()) ? iso : dateFormat.format(date)
 }
