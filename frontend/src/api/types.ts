@@ -122,3 +122,7 @@ export interface TaskInput {
   status: TaskStatus
   due_date: string | null
 }
+
+export interface TaskStatusInput {
+  status: TaskStatus
+}

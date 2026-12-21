@@ -11,6 +11,7 @@ import type {
   ProjectInput,
   Task,
   TaskInput,
+  TaskStatusInput,
   User,
   UserOption,
 } from './types'
@@ -82,3 +83,10 @@ export const listTasks = (projectId: number) =>
 
 export const createTask = (projectId: number, payload: TaskInput) =>
   request<Task>('POST', `/api/projects/${projectId}/tasks`, payload)
+
+// Says how far a task is; for its assignee and the lead of the project.
+export const updateTask = (
+  projectId: number,
+  taskId: number,
+  payload: TaskStatusInput,
+) => request<Task>('PATCH', `/api/projects/${projectId}/tasks/${taskId}`, payload)
