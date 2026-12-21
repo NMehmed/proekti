@@ -1,4 +1,5 @@
 from datetime import date
+
 from django.conf import settings
 from django.contrib.auth.models import AbstractUser
 from django.core.exceptions import ValidationError
@@ -91,17 +92,21 @@ class Membership(models.Model):
         DELETE_PROJECT = "delete_project", "Delete project"
         MANAGE_MEMBERS = "manage_members", "Manage members"
         ADD_TASK = "add_task", "Add task"
+        EDIT_TASK = "edit_task", "Edit task"
         CHANGE_TASK = "change_task", "Change task"
         DELETE_TASK = "delete_task", "Delete task"
 
     # Highest rank first: a member may only manage the roles below their own.
     ROLE_HIERARCHY = (Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER)
 
-    # Tasks are handed out by the lead of the project alone; the others work on them.
+    # One place says what a role may do, and the endpoints ask only this table:
+    # the lead alone changes the project, its participants and its tasks,
+    # and whoever does a task says how far it is.
     ROLE_PERMISSIONS = {
         Role.OWNER: frozenset(Permission),
-        Role.ADMIN: frozenset(Permission)
-        - {Permission.DELETE_PROJECT, Permission.ADD_TASK},
+        Role.ADMIN: frozenset(
+            {Permission.VIEW_PROJECT, Permission.CHANGE_TASK}
+        ),
         Role.MEMBER: frozenset(
             {Permission.VIEW_PROJECT, Permission.CHANGE_TASK}
         ),

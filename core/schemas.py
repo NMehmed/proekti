@@ -36,12 +36,19 @@ class UserOut(Schema):
 
 
 class UserUpdateIn(Schema):
-    """The personal information a user may edit; the username is not part of it."""
+    """The personal information a user may edit; the username is not part of it.
+    Each field is optional: what is left out stays as it is."""
 
-    first_name: str = Field(max_length=150)
-    last_name: str = Field(max_length=150)
-    email: str = Field(max_length=254)
-    position: str = Field(max_length=100)
+    first_name: str | None = Field(default=None, max_length=150)
+    last_name: str | None = Field(default=None, max_length=150)
+    email: str | None = Field(default=None, max_length=254)
+    position: str | None = Field(default=None, max_length=100)
+
+    @field_validator("first_name", "last_name", "email", "position", mode="before")
+    @classmethod
+    def cut_space(cls, value):
+        # A name of spaces is no name, and an address does not start with one.
+        return value.strip() if isinstance(value, str) else value
 
     @field_validator("email")
     @classmethod
@@ -76,6 +83,12 @@ class ProjectIn(Schema):
     description: str = ""
     due_date: date
 
+    @field_validator("name", mode="before")
+    @classmethod
+    def cut_space(cls, value):
+        # A name of spaces is no name.
+        return value.strip() if isinstance(value, str) else value
+
     @field_validator("due_date")
     @classmethod
     def check_due_date(cls, value: date) -> date:
@@ -102,6 +115,12 @@ class ProjectUpdateIn(Schema):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = None
     due_date: date | None = None
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def cut_space(cls, value):
+        # A name of spaces is no name.
+        return value.strip() if isinstance(value, str) else value
 
 
 class ProjectWithRoleOut(ProjectOut):

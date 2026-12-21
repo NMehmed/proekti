@@ -165,14 +165,30 @@ class RolePermissionTests(TestCase):
         )
         self.assertTrue(all(owner.has_perm(p) for p in Membership.Permission))
 
-    def test_admins_can_do_everything_except_deleting_the_project_and_adding_tasks(
-        self,
-    ):
+    def test_admins_change_tasks_like_members_and_little_else(self):
         admin = self.membership(Membership.Role.ADMIN)
         self.assertEqual(
-            {p for p in Membership.Permission if not admin.has_perm(p)},
-            {Membership.Permission.DELETE_PROJECT, Membership.Permission.ADD_TASK},
+            {p for p in Membership.Permission if admin.has_perm(p)},
+            {Membership.Permission.VIEW_PROJECT, Membership.Permission.CHANGE_TASK},
         )
+
+    def test_only_the_lead_edits_and_deletes(self):
+        for permission in (
+            Membership.Permission.EDIT_PROJECT,
+            Membership.Permission.MANAGE_MEMBERS,
+            Membership.Permission.EDIT_TASK,
+            Membership.Permission.DELETE_TASK,
+        ):
+            for role, allowed in (
+                (Membership.Role.OWNER, True),
+                (Membership.Role.ADMIN, False),
+                (Membership.Role.MEMBER, False),
+                (Membership.Role.VIEWER, False),
+            ):
+                with self.subTest(permission=permission, role=role):
+                    self.assertEqual(
+                        self.membership(role).has_perm(permission), allowed
+                    )
 
     def test_only_the_lead_adds_tasks(self):
         for role, allowed in (
@@ -197,14 +213,15 @@ class RolePermissionTests(TestCase):
             },
         )
 
-    def test_members_can_only_manage_roles_below_their_own(self):
+    def test_only_the_lead_manages_members_and_only_roles_below_their_own(self):
         manageable_roles = {
             Membership.Role.OWNER: {
                 Membership.Role.ADMIN,
                 Membership.Role.MEMBER,
                 Membership.Role.VIEWER,
             },
-            Membership.Role.ADMIN: {Membership.Role.MEMBER, Membership.Role.VIEWER},
+            # Whoever may not manage members at all manages no role.
+            Membership.Role.ADMIN: set(),
             Membership.Role.MEMBER: set(),
             Membership.Role.VIEWER: set(),
         }

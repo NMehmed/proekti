@@ -1,12 +1,11 @@
 from django.db import migrations, models
+from django.db.models import F
 
 
 def start_from_the_creation(apps, schema_editor):
     """Projects made before this column existed count as last saved when they were made."""
     Project = apps.get_model("core", "Project")
-    for project in Project.objects.all().iterator():
-        project.updated_at = project.created_at
-        project.save(update_fields=["updated_at"])
+    Project.objects.update(updated_at=F("created_at"))
 
 
 class Migration(migrations.Migration):
