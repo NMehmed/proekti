@@ -100,7 +100,9 @@ export const messages = {
     },
     tasksCount: 'Възложени задачи: {count}',
     doneTasks: 'Изпълнени: {count}',
-    lastActivity: 'Последна активност: {date}',
+    // Any change to the participant's tasks counts, the lead's too, so the label says that.
+    lastTaskChange: 'Последна промяна по задачите: {date}',
+    addedOn: 'Добавен на {date}',
     noTasks: 'Няма възложени задачи.',
     openDetails: 'Виж детайлите',
   },

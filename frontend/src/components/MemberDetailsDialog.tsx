@@ -110,10 +110,14 @@ export function MemberDetailsDialog({
               </Typography>
             </Stack>
             <ProjectProgress progress={member.progress} />
+            {/* Without tasks the moment is the day they were added. */}
             <Typography color="text.secondary">
-              {fill(messages.members.lastActivity, {
-                date: formatMoment(member.last_activity_at),
-              })}
+              {fill(
+                member.task_count === 0
+                  ? messages.members.addedOn
+                  : messages.members.lastTaskChange,
+                { date: formatMoment(member.last_activity_at) },
+              )}
             </Typography>
             <Divider />
             {ownTasks.length === 0 ? (
