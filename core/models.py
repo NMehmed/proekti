@@ -96,9 +96,6 @@ class Membership(models.Model):
         CHANGE_TASK = "change_task", "Change task"
         DELETE_TASK = "delete_task", "Delete task"
 
-    # Highest rank first: a member may only manage the roles below their own.
-    ROLE_HIERARCHY = (Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER)
-
     # One place says what a role may do, and the endpoints ask only this table:
     # the lead alone changes the project, its participants and its tasks,
     # and whoever does a task says how far it is.
@@ -152,13 +149,6 @@ class Membership(models.Model):
     def has_perm(self, permission: Permission) -> bool:
         """Whether the role grants this permission in the project."""
         return permission in self.ROLE_PERMISSIONS[self.role]
-
-    def can_manage(self, role: Role) -> bool:
-        """Whether the member may add, remove or change members with this role."""
-        if not self.has_perm(self.Permission.MANAGE_MEMBERS):
-            return False
-        hierarchy = self.ROLE_HIERARCHY
-        return hierarchy.index(role) > hierarchy.index(self.role)
 
     def __str__(self):
         return f"{self.user} in {self.project} ({self.role})"

@@ -842,6 +842,7 @@ class ProjectApiTests(TestCase):
             self.members_url(), {"user_id": self.stranger.pk, "role": "owner"}
         )
         self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json(), {"detail": "A project has one lead."})
         self.assertFalse(self.project.memberships.filter(user=self.stranger).exists())
 
     def test_only_the_project_lead_adds_a_member(self):

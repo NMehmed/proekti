@@ -390,8 +390,9 @@ def add_member(request, project_id: int, payload: schemas.MembershipIn):
     membership = acting_membership(request, project_id)
     if not membership.has_perm(Membership.Permission.MANAGE_MEMBERS):
         raise HttpError(403, "Only the project lead can add members.")
-    if not membership.can_manage(payload.role):
-        raise HttpError(403, "You cannot add a member with this role.")
+    # Every project has one lead, so the lead's own role is not handed out.
+    if payload.role == Membership.Role.OWNER:
+        raise HttpError(403, "A project has one lead.")
     if not User.objects.filter(pk=payload.user_id, is_active=True).exists():
         raise HttpError(422, "Unknown user.")
     try:

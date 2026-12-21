@@ -213,26 +213,6 @@ class RolePermissionTests(TestCase):
             },
         )
 
-    def test_only_the_lead_manages_members_and_only_roles_below_their_own(self):
-        manageable_roles = {
-            Membership.Role.OWNER: {
-                Membership.Role.ADMIN,
-                Membership.Role.MEMBER,
-                Membership.Role.VIEWER,
-            },
-            # Whoever may not manage members at all manages no role.
-            Membership.Role.ADMIN: set(),
-            Membership.Role.MEMBER: set(),
-            Membership.Role.VIEWER: set(),
-        }
-        for role, expected in manageable_roles.items():
-            with self.subTest(role=role):
-                member = self.membership(role)
-                self.assertEqual(
-                    {target for target in Membership.Role if member.can_manage(target)},
-                    expected,
-                )
-
 
 class ProjectStatusTests(TestCase):
     def make_project(self, **fields):
