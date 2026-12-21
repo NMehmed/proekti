@@ -20,7 +20,7 @@ import { describeFailure } from '../api/client'
 import type { MemberDetails, Task } from '../api/types'
 import { formatMoment } from '../format'
 import { fill, messages } from '../messages'
-import { fullName } from '../user'
+import { nameWithUsername } from '../user'
 import { MemberStatusChip } from './MemberStatusChip'
 import { ProjectProgress } from './ProjectProgress'
 import { RoleChip } from './RoleChip'
@@ -46,12 +46,8 @@ export function MemberDetailsDialog({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [submitting, setSubmitting] = useState(false)
   const ownTasks = tasks.filter((task) => task.assignee?.id === member.user.id)
-  // The username joins in only when it is not already the name shown above.
-  const description = [
-    member.user.position,
-    fullName(member.user) === member.user.username ? '' : member.user.username,
-    member.user.email,
-  ].filter(Boolean)
+  // The name above already carries the username.
+  const description = [member.user.position, member.user.email].filter(Boolean)
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -79,7 +75,7 @@ export function MemberDetailsDialog({
             {message && <Alert severity="error">{message}</Alert>}
             <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center' }}>
               <Typography variant="h6" component="p">
-                {fullName(member.user)}
+                {nameWithUsername(member.user)}
               </Typography>
               <RoleChip role={member.role} />
               <MemberStatusChip status={member.status} />
