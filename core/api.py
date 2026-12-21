@@ -438,7 +438,7 @@ def create_task(request, project_id: int, payload: schemas.TaskIn):
     "/{project_id}/tasks/{task_id}", response=schemas.TaskOut
 )
 def update_task(request, project_id: int, task_id: int, payload: schemas.TaskUpdateIn):
-    """Lets the person doing a task, or the lead, say how far it is."""
+    """Changes a task: the lead may change anything, the assignee only its status."""
     membership = membership_or_404(request, project_id)
     try:
         task = Task.objects.select_related("assignee").get(
@@ -446,16 +446,38 @@ def update_task(request, project_id: int, task_id: int, payload: schemas.TaskUpd
         )
     except Task.DoesNotExist:
         raise HttpError(404, "Task not found.") from None
-    # The status is the assignee's say; the lead may set it for any task.
-    if (
-        task.assignee_id != request.auth.pk
-        and membership.role != Membership.Role.OWNER
-    ):
-        raise HttpError(403, "Only the assignee or the project lead can change a task.")
-    task.status = payload.status
-    # updated_at moves only when it is named here; it makes the change an activity.
-    task.save(update_fields=["status", "updated_at"])
+    # Only what was sent is changed, so a field may also be emptied.
+    changes = payload.model_dump(exclude_unset=True)
+    is_lead = membership.role == Membership.Role.OWNER
+    # The status is the assignee's say; the rest of the task is the lead's.
+    if set(changes) - {"status"} and not is_lead:
+        raise HttpError(403, "Only the project lead can edit a task.")
+    if "status" in changes and task.assignee_id != request.auth.pk and not is_lead:
+        raise HttpError(403, "Only the assignee or the project lead can set a status.")
+    if changes:
+        for field, value in changes.items():
+            setattr(task, field, value)
+        try:
+            # updated_at moves only when it is named here; it makes the change an activity.
+            task.save(update_fields=[*changes, "updated_at"])
+        except DjangoValidationError as exc:
+            raise renamed_validation_error(exc, {"assignee": "assignee_id"}) from None
     return task
+
+
+@projects_router.delete("/{project_id}/tasks/{task_id}", response={204: None})
+def delete_task(request, project_id: int, task_id: int):
+    membership = membership_or_404(request, project_id)
+    if membership.role != Membership.Role.OWNER:
+        raise HttpError(403, "Only the project lead can delete a task.")
+    try:
+        task = Task.objects.get(pk=task_id, project_id=project_id)
+    except Task.DoesNotExist:
+        raise HttpError(404, "Task not found.") from None
+    task.delete()
+    # Deleting a task is something that happened in the project.
+    Project.objects.filter(pk=project_id).update(updated_at=timezone.now())
+    return 204, None
 
 
 api.add_router("/auth", auth_router)
