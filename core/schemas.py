@@ -69,6 +69,16 @@ class UserOptionOut(Schema):
     username: str
 
 
+class ProjectLeadOut(Schema):
+    """Who leads a project, as everybody who sees the project may know them;
+    the email is not part of it."""
+
+    id: int
+    username: str
+    first_name: str
+    last_name: str
+
+
 class CsrfOut(Schema):
     csrf_token: str
 
@@ -130,7 +140,7 @@ class ProjectWithRoleOut(ProjectOut):
     """
 
     role: Membership.Role | None
-    lead: UserOptionOut | None
+    lead: ProjectLeadOut | None
     # The share of the project's tasks that are finished, in whole percent.
     progress: int
     # When something last happened in the project.
