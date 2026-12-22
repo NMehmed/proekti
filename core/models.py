@@ -353,6 +353,80 @@ class Checkpoint(models.Model):
         return self.title
 
 
+class Action(models.Model):
+    """Something somebody did in a project, written down as it happened: who,
+    when, what, and what it changed from and to."""
+
+    class Verb(models.TextChoices):
+        PROJECT_CREATED = "project_created", "Project created"
+        PROJECT_EDITED = "project_edited", "Project edited"
+        MEMBER_ADDED = "member_added", "Member added"
+        MEMBER_EDITED = "member_edited", "Member edited"
+        MEMBER_REMOVED = "member_removed", "Member removed"
+        TASK_CREATED = "task_created", "Task created"
+        TASK_EDITED = "task_edited", "Task edited"
+        TASK_REPORTED = "task_reported", "Task reported"
+        TASK_REPORT_CLEARED = "task_report_cleared", "Task report cleared"
+        TASK_SENT_FOR_REVIEW = "task_sent_for_review", "Task sent for review"
+        TASK_APPROVED = "task_approved", "Task approved"
+        TASK_RETURNED = "task_returned", "Task returned"
+        TASK_COMMENTED = "task_commented", "Task commented"
+        TASK_DELETED = "task_deleted", "Task deleted"
+        CHECKPOINT_CREATED = "checkpoint_created", "Checkpoint created"
+        CHECKPOINT_EDITED = "checkpoint_edited", "Checkpoint edited"
+        CHECKPOINT_DELETED = "checkpoint_deleted", "Checkpoint deleted"
+
+    project = models.ForeignKey(
+        Project, on_delete=models.CASCADE, related_name="actions"
+    )
+    # Who did it; a deleted account leaves the entry, without an author.
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="actions",
+    )
+    verb = models.CharField(max_length=40, choices=Verb.choices)
+    # The name of what it was done to, as it was then; it stays after the thing is gone.
+    target_title = models.CharField(max_length=200, blank=True)
+    # For each field that changed, its value before and after, as text or nothing.
+    changes = models.JSONField(default=list, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            # Spelled out like Membership's role check; test_models keeps them in sync.
+            models.CheckConstraint(
+                condition=models.Q(
+                    verb__in=[
+                        "project_created",
+                        "project_edited",
+                        "member_added",
+                        "member_edited",
+                        "member_removed",
+                        "task_created",
+                        "task_edited",
+                        "task_reported",
+                        "task_report_cleared",
+                        "task_sent_for_review",
+                        "task_approved",
+                        "task_returned",
+                        "task_commented",
+                        "task_deleted",
+                        "checkpoint_created",
+                        "checkpoint_edited",
+                        "checkpoint_deleted",
+                    ]
+                ),
+                name="action_verb_valid",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.verb} by {self.actor}"
+
+
 @receiver(post_delete, sender=Membership)
 def unassign_leaving_member(instance, using, **kwargs):
     """Keep the assignee rule true when a member leaves a project, and the same

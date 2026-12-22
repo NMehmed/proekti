@@ -6,7 +6,7 @@ from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.test import Client, TestCase
 
-from .models import Checkpoint, Membership, Project, Task, TaskComment
+from .models import Action, Checkpoint, Membership, Project, Task, TaskComment
 
 User = get_user_model()
 
@@ -2485,3 +2485,257 @@ class ProjectApiTests(TestCase):
         self.client.delete(self.member_url(self.member))
         checkpoint.refresh_from_db()
         self.assertIsNone(checkpoint.responsible)
+
+    def history_url(self, project=None):
+        return f"/api/projects/{(project or self.project).pk}/history"
+
+    def history_lines(self, project=None):
+        """Who did what, newest first."""
+        response = self.client.get(self.history_url(project))
+        self.assertEqual(response.status_code, 200)
+        return [
+            (
+                row["actor"]["username"] if row["actor"] else None,
+                row["verb"],
+                row["target_title"],
+            )
+            for row in response.json()
+        ]
+
+    def changes_of_newest(self, project=None):
+        """What the newest entry says changed, by field: the old and the new value."""
+        response = self.client.get(self.history_url(project))
+        return {
+            change["field"]: (change["old"], change["new"])
+            for change in response.json()[0]["changes"]
+        }
+
+    def test_the_history_of_an_untouched_project_is_empty(self):
+        # The fixtures were made without the API, so nothing was written down.
+        self.login_as(self.owner)
+        self.assertEqual(self.client.get(self.history_url()).json(), [])
+
+    def test_a_project_made_through_the_api_starts_with_its_own_making(self):
+        # Only a project lead can make a project.
+        self.login_as(self.outsider)
+        response = self.post(
+            "/api/projects",
+            {"name": "Nova", "description": "", "due_date": DUE.isoformat()},
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        nova = Project.objects.get(name="Nova")
+        self.assertEqual(self.history_lines(nova), [("erin", "project_created", "Nova")])
+
+    def test_an_entry_says_who_when_and_what(self):
+        self.login_as(self.owner)
+        self.post(self.tasks_url(), {"title": "Spec"})
+        action = Action.objects.get()
+        response = self.client.get(self.history_url())
+        self.assertEqual(
+            response.json(),
+            [
+                {
+                    "id": action.pk,
+                    "project_id": self.project.pk,
+                    "actor": user_json(self.owner),
+                    "verb": "task_created",
+                    "target_title": "Spec",
+                    "changes": [],
+                    "created_at": api_timestamp(action.created_at),
+                }
+            ],
+        )
+
+    def test_changing_a_project_keeps_what_the_deadline_and_status_were(self):
+        self.login_as(self.owner)
+        later = DUE + timedelta(days=5)
+        response = self.patch_project(
+            self.project,
+            {"due_date": later.isoformat(), "status": "paused", "name": "Apollo"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.history_lines(), [("alice", "project_edited", "Apollo")])
+        # The name was sent as it already was, so it is not among the changes.
+        self.assertEqual(
+            self.changes_of_newest(),
+            {"due_date": (DUE.isoformat(), later.isoformat()), "status": ("active", "paused")},
+        )
+        # Sending what is already so writes nothing down.
+        self.patch_project(self.project, {"status": "paused"})
+        self.assertEqual(len(self.history_lines()), 1)
+
+    def test_who_came_and_left_is_written_down(self):
+        self.login_as(self.owner)
+        response = self.post(self.members_url(), {"user_id": self.stranger.pk})
+        self.assertEqual(response.status_code, 201)
+        self.patch_member(self.stranger, {"responsibilities": "Front end"})
+        self.assertEqual(self.history_lines()[0], ("alice", "member_edited", "grace"))
+        self.assertEqual(
+            self.changes_of_newest(), {"responsibilities": (None, "Front end")}
+        )
+        # A participant's status is their own say, and the history says so.
+        self.login_as(self.member)
+        self.patch_member(self.member, {"status": "inactive"})
+        self.assertEqual(self.history_lines()[0], ("carol", "member_edited", "carol"))
+        self.assertEqual(self.changes_of_newest(), {"status": ("active", "inactive")})
+        self.login_as(self.owner)
+        self.client.delete(self.member_url(self.stranger))
+        self.assertEqual(
+            self.history_lines(),
+            [
+                ("alice", "member_removed", "grace"),
+                ("carol", "member_edited", "carol"),
+                ("alice", "member_edited", "grace"),
+                ("alice", "member_added", "grace"),
+            ],
+        )
+
+    def test_making_changing_and_deleting_a_task_is_written_down(self):
+        self.login_as(self.owner)
+        self.post(self.tasks_url(), {"title": "Write spec"})
+        task = Task.objects.get(title="Write spec")
+        self.assertEqual(self.history_lines(), [("alice", "task_created", "Write spec")])
+        later = DUE + timedelta(days=5)
+        self.patch_task(
+            task,
+            {
+                "title": "Spec",
+                "description": "First draft",
+                "assignee_id": self.member.pk,
+                "status": "in_progress",
+                "due_date": later.isoformat(),
+            },
+        )
+        self.assertEqual(self.history_lines()[0], ("alice", "task_edited", "Spec"))
+        self.assertEqual(
+            self.changes_of_newest(),
+            {
+                "title": ("Write spec", "Spec"),
+                "description": (None, "First draft"),
+                "assignee": (None, "carol"),
+                "status": ("todo", "in_progress"),
+                "due_date": (None, later.isoformat()),
+            },
+        )
+        self.client.delete(self.task_url(task))
+        # What is gone stays in the history under its last name.
+        self.assertEqual(self.history_lines()[0], ("alice", "task_deleted", "Spec"))
+        self.assertTrue(Action.objects.filter(verb="task_created").exists())
+
+    def test_a_long_text_is_kept_cut_short(self):
+        task = Task.objects.create(project=self.project, title="Spec")
+        self.login_as(self.owner)
+        self.patch_task(task, {"description": "x" * 500})
+        self.assertEqual(self.changes_of_newest()["description"], (None, "x" * 200))
+
+    def test_a_task_that_sends_waits_and_is_decided_about_leaves_a_line(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        self.login_as(self.member)
+        # The status and the report go in one request and are two entries.
+        self.patch_task(task, {"status": "done", "report": "Written."})
+        self.client.post(self.review_url(task))
+        # Sending again changes nothing, so nothing more is written.
+        self.assertEqual(self.client.post(self.review_url(task)).status_code, 200)
+        self.login_as(self.owner)
+        self.post(self.decision_url(task), {"decision": "approved"})
+        # Worked on again, finished again and sent again, the task comes back.
+        self.login_as(self.member)
+        self.patch_task(task, {"status": "in_progress"})
+        self.patch_task(task, {"status": "done"})
+        self.client.post(self.review_url(task))
+        self.login_as(self.owner)
+        self.post(self.decision_url(task), {"decision": "returned", "comment": "Fix it."})
+        self.assertEqual(
+            [f"{actor}: {verb}" for actor, verb, _ in self.history_lines()],
+            [
+                "alice: task_returned",
+                "carol: task_sent_for_review",
+                "carol: task_edited",
+                "carol: task_edited",
+                "alice: task_approved",
+                "carol: task_sent_for_review",
+                "carol: task_reported",
+                "carol: task_edited",
+            ],
+        )
+        self.assertEqual(self.changes_of_newest(), {})
+
+    def test_an_emptied_report_is_written_down_too(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        self.login_as(self.member)
+        self.patch_task(task, {"report": "Written."})
+        self.patch_task(task, {"report": ""})
+        self.assertEqual(
+            [verb for _, verb, _ in self.history_lines()],
+            ["task_report_cleared", "task_reported"],
+        )
+
+    def test_a_comment_is_written_down(self):
+        task = Task.objects.create(project=self.project, title="Spec")
+        self.login_as(self.member)
+        self.post(self.comments_url(task), {"text": "A note"})
+        self.assertEqual(self.history_lines(), [("carol", "task_commented", "Spec")])
+
+    def test_checkpoints_are_written_down(self):
+        spec = Task.objects.create(project=self.project, title="Spec")
+        self.login_as(self.owner)
+        self.post(
+            self.checkpoints_url(),
+            {"title": "Planning", "due_date": DUE.isoformat(), "task_ids": [spec.pk]},
+        )
+        checkpoint = Checkpoint.objects.get(title="Planning")
+        self.assertEqual(self.history_lines()[0], ("alice", "checkpoint_created", "Planning"))
+        self.patch_checkpoint(
+            checkpoint,
+            {"title": "Design", "status": "overdue", "due_date": None, "task_ids": []},
+        )
+        self.assertEqual(self.history_lines()[0], ("alice", "checkpoint_edited", "Design"))
+        self.assertEqual(
+            self.changes_of_newest(),
+            {
+                "title": ("Planning", "Design"),
+                "due_date": (DUE.isoformat(), None),
+                "status": ("unfinished", "overdue"),
+                "tasks": ("Spec", None),
+            },
+        )
+        self.client.delete(self.checkpoint_url(checkpoint))
+        self.assertEqual(self.history_lines()[0], ("alice", "checkpoint_deleted", "Design"))
+
+    def test_nothing_is_written_when_a_request_changes_nothing_or_is_refused(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        checkpoint = Checkpoint.objects.create(project=self.project, title="Planning")
+        self.login_as(self.member)
+        self.assertEqual(self.post(self.tasks_url(), {"title": "No"}).status_code, 403)
+        self.assertEqual(self.patch_task(task, {"title": "No say"}).status_code, 403)
+        self.login_as(self.owner)
+        self.assertEqual(self.post(self.tasks_url(), {"title": ""}).status_code, 422)
+        # Sending what is already so changes nothing.
+        self.assertEqual(self.patch_task(task, {"status": "todo"}).status_code, 200)
+        self.assertEqual(
+            self.patch_checkpoint(checkpoint, {"title": "Planning"}).status_code, 200
+        )
+        self.assertEqual(self.history_lines(), [])
+
+    def test_who_sees_the_history(self):
+        self.owner.email = "alice@example.com"
+        self.owner.save()
+        task = Task.objects.create(project=self.project, title="Spec")
+        self.login_as(self.owner)
+        self.client.delete(self.task_url(task))
+        self.login_as(self.viewer)
+        rows = self.client.get(self.history_url()).json()
+        self.assertEqual(rows[0]["actor"], user_json(self.owner))
+        # A lead who is not in the project does not get the emails.
+        self.login_as(self.outsider)
+        rows = self.client.get(self.history_url()).json()
+        self.assertEqual(rows[0]["actor"]["email"], "")
+        self.login_as(self.stranger)
+        self.assertEqual(self.client.get(self.history_url()).status_code, 404)
+        self.assertEqual(Client().get(self.history_url()).status_code, 401)

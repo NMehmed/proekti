@@ -7,7 +7,7 @@ from django.core.validators import validate_email
 from ninja import Field, Schema
 from pydantic import field_validator
 
-from .models import Checkpoint, Membership, Project, Task
+from .models import Action, Checkpoint, Membership, Project, Task
 
 
 class UserCreateIn(Schema):
@@ -358,3 +358,25 @@ class CheckpointOut(Schema):
     done_tasks: int
     # The share of its tasks that are finished, in whole percent.
     progress: int
+
+
+class ActionChangeOut(Schema):
+    """What one field of a thing was before and after; nothing when it was empty."""
+
+    field: str
+    old: str | None
+    new: str | None
+
+
+class ActionOut(Schema):
+    """One line of a project's history."""
+
+    id: int
+    project_id: int
+    # Null for an account that has since been deleted.
+    actor: UserOut | None
+    verb: Action.Verb
+    # The name of what it was done to, as it was then.
+    target_title: str
+    changes: list[ActionChangeOut]
+    created_at: datetime

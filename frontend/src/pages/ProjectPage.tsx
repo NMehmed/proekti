@@ -50,6 +50,7 @@ import { MemberStatusChip } from '../components/MemberStatusChip'
 import { PageLoader } from '../components/PageLoader'
 import { ProjectDeleteDialog } from '../components/ProjectDeleteDialog'
 import { ProjectEditDialog } from '../components/ProjectEditDialog'
+import { ProjectHistory } from '../components/ProjectHistory'
 import { ProjectProgress } from '../components/ProjectProgress'
 import { ProjectReports } from '../components/ProjectReports'
 import { ProjectStatusChips } from '../components/ProjectStatusChips'
@@ -140,6 +141,7 @@ export function ProjectPage() {
         api.listTasks(id),
         api.listReports(id),
         api.listCheckpoints(id),
+        api.listHistory(id),
       ]),
     [id],
   )
@@ -150,6 +152,7 @@ export function ProjectPage() {
   const tasks = data?.[2]
   const reports = data?.[3]
   const checkpoints = data?.[4]
+  const actions = data?.[5]
   // Only the project's own lead changes or deletes it and hands out its tasks.
   // A lead who is not in the project may look, but not act: the role is null then.
   const ownsProject = project?.role === 'owner'
@@ -520,6 +523,9 @@ export function ProjectPage() {
       {project && tasks && reports && user?.is_project_lead && (
         <ProjectReports reports={reports} onOpenTask={openTask} />
       )}
+
+      {/* The history is for everybody who sees the project, and it is only read. */}
+      {project && actions && <ProjectHistory actions={actions} />}
 
       <MemberAddDialog
         open={addingMember}

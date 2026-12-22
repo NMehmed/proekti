@@ -61,6 +61,8 @@ Every project lead sees an overview of the reports in a project, „Отчети
 
 Only the lead of a project makes, changes and deletes its checkpoints; everybody who sees the project reads them. A checkpoint has a name, an expected result, a responsible participant, a deadline and tasks of the project linked to it. Its status is the lead's word alone: „Недовършена“, „Завършена“ or „Просрочена“. A deadline that passes changes nothing. A participant who leaves the project is cleared from the checkpoints they were responsible for, and deleting a checkpoint keeps its tasks.
 
+Every change made in a project is written into its history, „История“: making or changing the project, participants coming and going, and everything done to its tasks and checkpoints, from making and changing them to sending, approving, returning, commenting, reporting and deleting. Each entry says who did what and when, and for every changed field what it was before and after; a text is kept cut to 200 characters. Nobody can change or delete an entry. Everybody who sees the project reads it, and a lead who is only looking in reads it without the emails. The history starts with the first change made after this was added; nothing older is reconstructed.
+
 Only project leads can create projects. An administrator marks them in the Django admin: open `Users`, open the user, tick "Is project lead" and save. The first administrator is made with `venv/Scripts/python manage.py createsuperuser`.
 
 Five wrong passwords in a row lock a username for 15 minutes. The limits are `LOGIN_FAILURE_LIMIT` and `LOGIN_FAILURE_WINDOW` in `config/settings.py`. The count is kept in the cache, so servers running several processes need a cache they share.

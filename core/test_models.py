@@ -5,7 +5,7 @@ from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.test import TestCase
 
-from .models import Checkpoint, Membership, Project, Task, TaskComment
+from .models import Action, Checkpoint, Membership, Project, Task, TaskComment
 
 User = get_user_model()
 
@@ -288,6 +288,51 @@ class CheckpointTests(TestCase):
         self.assertFalse(Checkpoint.objects.exists())
 
 
+class ActionTests(TestCase):
+    def setUp(self):
+        self.actor = User.objects.create_user("alice")
+        self.project = Project.objects.create(name="Apollo", due_date=DUE)
+
+    def test_an_entry_keeps_who_did_what_and_when(self):
+        action = Action.objects.create(
+            project=self.project,
+            actor=self.actor,
+            verb=Action.Verb.TASK_CREATED,
+            target_title="Spec",
+        )
+        self.assertEqual(
+            (action.project, action.actor, action.verb, action.target_title, action.changes),
+            (self.project, self.actor, "task_created", "Spec", []),
+        )
+        self.assertIsNotNone(action.created_at)
+
+    def test_an_entry_needs_a_known_verb(self):
+        with self.assertRaises(ValidationError) as caught:
+            Action(project=self.project, verb="nonsense").full_clean()
+        self.assertIn("verb", caught.exception.message_dict)
+
+    def test_an_entry_may_come_without_an_actor_and_without_a_target(self):
+        action = Action.objects.create(project=self.project, verb=Action.Verb.PROJECT_CREATED)
+        self.assertIsNone(action.actor)
+        self.assertEqual(action.target_title, "")
+
+    def test_deleting_a_user_leaves_their_actions_without_an_actor(self):
+        Action.objects.create(
+            project=self.project, actor=self.actor, verb=Action.Verb.TASK_CREATED
+        )
+        self.actor.delete()
+        action = Action.objects.get()
+        self.assertIsNone(action.actor)
+        self.assertEqual(action.verb, "task_created")
+
+    def test_deleting_a_project_removes_its_history(self):
+        Action.objects.create(
+            project=self.project, actor=self.actor, verb=Action.Verb.PROJECT_CREATED
+        )
+        self.project.delete()
+        self.assertFalse(Action.objects.exists())
+
+
 class RolePermissionTests(TestCase):
     def membership(self, role):
         return Membership(role=role)
@@ -431,6 +476,7 @@ class DbConstraintTests(TestCase):
             (Task, "task_review_decision_valid", ["", *Task.Review.values]),
             (Project, "project_status_valid", Project.Status.values),
             (Checkpoint, "checkpoint_status_valid", Checkpoint.Status.values),
+            (Action, "action_verb_valid", Action.Verb.values),
         ):
             with self.subTest(model=model.__name__):
                 constraint = next(
@@ -466,3 +512,8 @@ class DbConstraintTests(TestCase):
         checkpoint = Checkpoint.objects.create(project=self.project, title="Planning")
         with self.assertRaises(IntegrityError), transaction.atomic():
             Checkpoint.objects.filter(pk=checkpoint.pk).update(status="late")
+
+    def test_database_rejects_an_unknown_verb(self):
+        action = Action.objects.create(project=self.project, verb=Action.Verb.TASK_CREATED)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Action.objects.filter(pk=action.pk).update(verb="nonsense")

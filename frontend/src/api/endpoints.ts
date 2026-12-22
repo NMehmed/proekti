@@ -9,6 +9,7 @@ import type {
   ProjectStatusInput,
   ProjectWithRole,
   ProjectInput,
+  Action,
   Checkpoint,
   CheckpointInput,
   Reports,
@@ -152,3 +153,7 @@ export const updateCheckpoint = (
 // Deletes a checkpoint; its tasks stay in the project.
 export const deleteCheckpoint = (projectId: number, checkpointId: number) =>
   request<void>('DELETE', `/api/projects/${projectId}/checkpoints/${checkpointId}`)
+
+// What was done in a project, newest first; for everybody who sees the project.
+export const listHistory = (projectId: number) =>
+  request<Action[]>('GET', `/api/projects/${projectId}/history`)

@@ -12,7 +12,7 @@ from ninja.security import django_auth
 from ninja.utils import check_csrf
 
 from . import login_attempts, schemas
-from .models import Checkpoint, Membership, Project, Task, TaskComment
+from .models import Action, Checkpoint, Membership, Project, Task, TaskComment
 
 User = get_user_model()
 
@@ -173,6 +173,50 @@ def checkpoint_details(checkpoint: Checkpoint, tasks=None) -> dict:
         "done_tasks": done,
         "progress": share_in_percent(done, len(tasks)),
     }
+
+
+# How much of a text the history keeps; the whole of it stays where it was written.
+KEPT_TEXT = 200
+
+
+def person(user) -> str:
+    """A user as the history names them: the name they filled in with the
+    username, or else the username alone."""
+    name = f"{user.first_name} {user.last_name}".strip()
+    if name and name != user.username:
+        return f"{name} (@{user.username})"
+    return user.username
+
+
+def kept(value) -> str | None:
+    """What the history keeps of a value: a date as its day, text cut short,
+    and nothing as nothing."""
+    if value is None:
+        return None
+    if isinstance(value, date):
+        return value.isoformat()
+    return str(value)[:KEPT_TEXT] or None
+
+
+def changes_between(before: dict, after: dict) -> list[dict]:
+    """What differs between how a thing was and how it is, field by field, in
+    the form the history keeps; a field that was sent as it already was is no change."""
+    return [
+        {"field": field, "old": kept(before[field]), "new": kept(after[field])}
+        for field in before
+        if kept(before[field]) != kept(after[field])
+    ]
+
+
+def log_action(project_id: int, actor, verb, target_title="", changes=None) -> None:
+    """Write down what somebody just did in a project; the history keeps it."""
+    Action.objects.create(
+        project_id=project_id,
+        actor=actor,
+        verb=verb,
+        target_title=target_title[:KEPT_TEXT],
+        changes=changes or [],
+    )
 
 
 def project_last_activity(project_ids) -> dict:
@@ -356,7 +400,12 @@ def create_project(request, payload: schemas.ProjectIn):
     if not request.auth.is_project_lead:
         raise HttpError(403, "Only project leads can create projects.")
     # Project.save() makes the creator the owner.
-    project = Project.objects.create(**payload.model_dump(), created_by=request.auth)
+    with transaction.atomic():
+        project = Project.objects.create(
+            **payload.model_dump(), created_by=request.auth
+        )
+        # The history of a project starts with its making.
+        log_action(project.pk, request.auth, Action.Verb.PROJECT_CREATED, project.name)
     return 201, project_with_role(
         project, Membership.Role.OWNER, request.auth, last_activity=project.updated_at
     )
@@ -390,10 +439,20 @@ def update_project(request, project_id: int, payload: schemas.ProjectUpdateIn):
         raise DjangoValidationError(
             {"due_date": ["The due date cannot be in the past."]}
         )
+    # How the project was, for the history.
+    before = {field: getattr(project, field) for field in changes}
     for field, value in changes.items():
         setattr(project, field, value)
+    made = changes_between(
+        before, {field: getattr(project, field) for field in changes}
+    )
     # Saving counts as activity, so the moment goes into the same update.
-    project.save(update_fields=[*changes, "updated_at"])
+    with transaction.atomic():
+        project.save(update_fields=[*changes, "updated_at"])
+        if made:
+            log_action(
+                project.pk, request.auth, Action.Verb.PROJECT_EDITED, project.name, made
+            )
     return project_with_role(
         project,
         membership.role,
@@ -444,6 +503,9 @@ def add_member(request, project_id: int, payload: schemas.MembershipIn):
             new_member = Membership.objects.create(
                 project_id=project_id, user_id=payload.user_id, role=payload.role
             )
+            log_action(
+                project_id, request.auth, Action.Verb.MEMBER_ADDED, person(new_member.user)
+            )
     except IntegrityError:
         raise HttpError(409, "This user is already a member of the project.") from None
     return 201, new_member
@@ -461,11 +523,14 @@ def remove_member(request, project_id: int, member_id: int):
     # Every project has to keep its lead.
     if leaving.role == Membership.Role.OWNER:
         raise HttpError(403, "The project lead cannot be removed.")
+    # The name is taken first: the membership is about to go.
+    name = person(leaving.user)
     # Deleting the membership unassigns the tasks this person had in the project,
     # and a participant leaving is something that happened in the project.
     with transaction.atomic():
         leaving.delete()
         Project.objects.filter(pk=project_id).update(updated_at=timezone.now())
+        log_action(project_id, request.auth, Action.Verb.MEMBER_REMOVED, name)
     return 204, None
 
 
@@ -493,14 +558,27 @@ def update_member(
         Membership.Permission.MANAGE_MEMBERS
     ):
         raise HttpError(403, "Only the project lead can set responsibilities.")
+    # How the participant was, for the history.
+    before = {field: getattr(member, field) for field in changes}
     for field, value in changes.items():
         setattr(member, field, value)
+    made = changes_between(
+        before, {field: getattr(member, field) for field in changes}
+    )
     # The lead writing what somebody is responsible for is something that
     # happened in the project, so both go together.
     with transaction.atomic():
         member.save(update_fields=list(changes))
         if "responsibilities" in changes:
             Project.objects.filter(pk=project_id).update(updated_at=timezone.now())
+        if made:
+            log_action(
+                project_id,
+                request.auth,
+                Action.Verb.MEMBER_EDITED,
+                person(member.user),
+                made,
+            )
     return member_details(member, member_task_counts(project_id).get(member.user_id))
 
 
@@ -528,7 +606,9 @@ def create_task(request, project_id: int, payload: schemas.TaskIn):
         raise HttpError(403, "You cannot add tasks to this project.")
     # Task.save() enforces the assignee rule; its error becomes a 422.
     try:
-        task = Task.objects.create(project_id=project_id, **payload.model_dump())
+        with transaction.atomic():
+            task = Task.objects.create(project_id=project_id, **payload.model_dump())
+            log_action(project_id, request.auth, Action.Verb.TASK_CREATED, task.title)
     except DjangoValidationError as exc:
         raise renamed_validation_error(exc, {"assignee": "assignee_id"}) from None
     return 201, task
@@ -572,16 +652,41 @@ def update_task(request, project_id: int, task_id: int, payload: schemas.TaskUpd
     finished = changes.get("status", task.status) == Task.Status.DONE
     if may_say and not may_edit and finished and not changes.get("report", task.report):
         raise DjangoValidationError({"report": ["A finished task needs its report."]})
+    # How the task was, for the history; the report is a line of its own.
+    def state():
+        assignee = User.objects.filter(pk=task.assignee_id).first()
+        return {
+            "title": task.title,
+            "description": task.description,
+            "assignee": person(assignee) if assignee else None,
+            "status": task.status,
+            "due_date": task.due_date,
+        }
+
+    before, had_report = state(), task.report
     for field, value in changes.items():
         setattr(task, field, value)
+    made = changes_between(before, state())
     saved = list(changes)
     # A report carries the moment it was written; emptied, it takes it along.
     if "report" in changes:
         task.report_at = timezone.now() if task.report else None
         saved.append("report_at")
     try:
-        # updated_at moves only when it is named here; it makes the change an activity.
-        task.save(update_fields=[*saved, "updated_at"])
+        with transaction.atomic():
+            # updated_at moves only when it is named here; it makes the change an activity.
+            task.save(update_fields=[*saved, "updated_at"])
+            if made:
+                log_action(
+                    project_id, request.auth, Action.Verb.TASK_EDITED, task.title, made
+                )
+            if "report" in changes and task.report != had_report:
+                log_action(
+                    project_id,
+                    request.auth,
+                    Action.Verb.TASK_REPORTED if task.report else Action.Verb.TASK_REPORT_CLEARED,
+                    task.title,
+                )
     except DjangoValidationError as exc:
         raise renamed_validation_error(exc, {"assignee": "assignee_id"}) from None
     return task
@@ -614,7 +719,11 @@ def send_task_for_review(request, project_id: int, task_id: int):
         raise HttpError(409, "The task has no report yet.")
     task.review_requested_at = timezone.now()
     # updated_at moves only when it is named here; it makes the sending an activity.
-    task.save(update_fields=["review_requested_at", "updated_at"])
+    with transaction.atomic():
+        task.save(update_fields=["review_requested_at", "updated_at"])
+        log_action(
+            project_id, request.auth, Action.Verb.TASK_SENT_FOR_REVIEW, task.title
+        )
     return task
 
 
@@ -660,6 +769,12 @@ def decide_about_task(
             TaskComment.objects.create(
                 task=task, author=request.auth, text=payload.comment
             )
+        log_action(
+            project_id,
+            request.auth,
+            Action.Verb.TASK_RETURNED if returned else Action.Verb.TASK_APPROVED,
+            task.title,
+        )
     return task
 
 
@@ -703,6 +818,7 @@ def add_task_comment(
             task=task, author=request.auth, text=payload.text
         )
         Task.objects.filter(pk=task.pk).update(updated_at=timezone.now())
+        log_action(project_id, request.auth, Action.Verb.TASK_COMMENTED, task.title)
     # Set by hand, so that the answer does not ask for the author again.
     comment.author = request.auth
     return 201, comment
@@ -717,10 +833,11 @@ def delete_task(request, project_id: int, task_id: int):
         task = Task.objects.get(pk=task_id, project_id=project_id)
     except Task.DoesNotExist:
         raise HttpError(404, "Task not found.") from None
-    # Deleting a task is something that happened in the project.
+    # Deleting a task is something that happened in the project; its name stays in the history.
     with transaction.atomic():
         task.delete()
         Project.objects.filter(pk=project_id).update(updated_at=timezone.now())
+        log_action(project_id, request.auth, Action.Verb.TASK_DELETED, task.title)
     return 204, None
 
 
@@ -832,6 +949,9 @@ def create_checkpoint(request, project_id: int, payload: schemas.CheckpointIn):
         with transaction.atomic():
             checkpoint = Checkpoint.objects.create(project_id=project_id, **fields)
             checkpoint.tasks.set(tasks)
+            log_action(
+                project_id, request.auth, Action.Verb.CHECKPOINT_CREATED, checkpoint.title
+            )
     except DjangoValidationError as exc:
         raise renamed_validation_error(exc, {"responsible": "responsible_id"}) from None
     return 201, checkpoint_details(checkpoint, tasks)
@@ -861,16 +981,51 @@ def update_checkpoint(
         if field in changes and changes[field] is None:
             raise DjangoValidationError({field: ["This field cannot be null."]})
     tasks = None
+    # How the checkpoint was, for the history: its fields and its linked tasks.
+    def state():
+        responsible = User.objects.filter(pk=checkpoint.responsible_id).first()
+        return {
+            "title": checkpoint.title,
+            "expected_result": checkpoint.expected_result,
+            "responsible": person(responsible) if responsible else None,
+            "due_date": checkpoint.due_date,
+            "status": checkpoint.status,
+        }
+
+    before = state()
+    # Taken before the task ids leave the changes, and only when they were sent.
+    linked = (
+        [task.title for task in checkpoint.tasks.order_by("created_at", "pk")]
+        if "task_ids" in changes
+        else None
+    )
     if "task_ids" in changes:
         tasks = tasks_of_project(project_id, changes.pop("task_ids") or [])
     for field, value in changes.items():
         setattr(checkpoint, field, value)
+    made = changes_between(before, state())
+    if tasks is not None and [task.title for task in tasks] != linked:
+        made.append(
+            {
+                "field": "tasks",
+                "old": ", ".join(linked) or None,
+                "new": ", ".join(task.title for task in tasks) or None,
+            }
+        )
     try:
         with transaction.atomic():
             # updated_at moves only when it is named here; it makes the change an activity.
             checkpoint.save(update_fields=[*changes, "updated_at"])
             if tasks is not None:
                 checkpoint.tasks.set(tasks)
+            if made:
+                log_action(
+                    project_id,
+                    request.auth,
+                    Action.Verb.CHECKPOINT_EDITED,
+                    checkpoint.title,
+                    made,
+                )
     except DjangoValidationError as exc:
         raise renamed_validation_error(exc, {"responsible": "responsible_id"}) from None
     return checkpoint_details(
@@ -893,7 +1048,26 @@ def delete_checkpoint(request, project_id: int, checkpoint_id: int):
     with transaction.atomic():
         checkpoint.delete()
         Project.objects.filter(pk=project_id).update(updated_at=timezone.now())
+        log_action(
+            project_id, request.auth, Action.Verb.CHECKPOINT_DELETED, checkpoint.title
+        )
     return 204, None
+
+
+@projects_router.get("/{project_id}/history", response=list[schemas.ActionOut])
+def list_history(request, project_id: int):
+    """What was done in a project, newest first; nobody can change it."""
+    _, requester = visible_project(request, project_id)
+    history = [
+        schemas.ActionOut.model_validate(action).model_dump()
+        for action in (
+            Action.objects.filter(project_id=project_id)
+            .select_related("actor")
+            .order_by("-created_at", "-pk")
+        )
+    ]
+    # A lead who is not in the project does not get the emails.
+    return history if requester is not None else without_emails(history, "actor")
 
 
 api.add_router("/auth", auth_router)

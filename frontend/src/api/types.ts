@@ -178,6 +178,46 @@ export interface CheckpointInput {
   task_ids: number[]
 }
 
+// What somebody did in a project, as the history names it.
+export type ActionVerb =
+  | 'project_created'
+  | 'project_edited'
+  | 'member_added'
+  | 'member_edited'
+  | 'member_removed'
+  | 'task_created'
+  | 'task_edited'
+  | 'task_reported'
+  | 'task_report_cleared'
+  | 'task_sent_for_review'
+  | 'task_approved'
+  | 'task_returned'
+  | 'task_commented'
+  | 'task_deleted'
+  | 'checkpoint_created'
+  | 'checkpoint_edited'
+  | 'checkpoint_deleted'
+
+// What one field of a thing was before and after; null when it was empty.
+export interface ActionChange {
+  field: string
+  old: string | null
+  new: string | null
+}
+
+// One line of a project's history.
+export interface Action {
+  id: number
+  project_id: number
+  // Null for an account that has since been deleted.
+  actor: User | null
+  verb: ActionVerb
+  // The name of what it was done to, as it was then.
+  target_title: string
+  changes: ActionChange[]
+  created_at: string
+}
+
 export interface TaskDecisionInput {
   decision: 'approved' | 'returned'
   // What has to be corrected; a return cannot go without it.
