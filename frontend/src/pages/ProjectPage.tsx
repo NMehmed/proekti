@@ -58,8 +58,12 @@ export function ProjectPage() {
   const project = data?.[0]
   const members = data?.[1]
   const tasks = data?.[2]
+  // A lead who is not in the project may look, but not act: the role is null then.
   const canManageMembers = project?.role === 'owner' || project?.role === 'admin'
-  const canAddTasks = project !== undefined && project.role !== 'viewer'
+  const canAddTasks =
+    project !== undefined &&
+    project.role !== null &&
+    project.role !== 'viewer'
 
   return (
     <Stack spacing={3}>
@@ -82,8 +86,13 @@ export function ProjectPage() {
               <Typography variant="h4" component="h1">
                 {project.name}
               </Typography>
-              <RoleChip role={project.role} />
+              {project.role !== null && <RoleChip role={project.role} />}
             </Stack>
+            <Typography color="text.secondary" sx={{ mt: 0.5 }}>
+              {project.lead
+                ? fill(messages.projects.lead, { name: project.lead.username })
+                : messages.projects.noLead}
+            </Typography>
             {project.description && (
               <Typography
                 color="text.secondary"

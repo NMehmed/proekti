@@ -41,6 +41,8 @@ export const messages = {
     noneYet: 'Все още не си добавен в проект. Ръководителят на проекта те добавя.',
     createdOn: 'Създаден на {date}',
     dueOn: 'Краен срок: {date}',
+    lead: 'Ръководител: {name}',
+    noLead: 'Без ръководител',
   },
   members: {
     title: 'Членове',

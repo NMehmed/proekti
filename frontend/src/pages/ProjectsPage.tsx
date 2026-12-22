@@ -119,12 +119,17 @@ export function ProjectsPage() {
                   >
                     {project.description}
                   </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    {project.lead
+                      ? fill(messages.projects.lead, { name: project.lead.username })
+                      : messages.projects.noLead}
+                  </Typography>
                   <Stack
                     direction="row"
                     spacing={1}
                     sx={{ alignItems: 'center', flexWrap: 'wrap', rowGap: 0.5 }}
                   >
-                    <RoleChip role={project.role} />
+                    {project.role !== null && <RoleChip role={project.role} />}
                     <Typography variant="caption" color="text.secondary">
                       {fill(messages.projects.createdOn, {
                         date: formatDateTime(project.created_at),
