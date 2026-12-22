@@ -97,11 +97,13 @@ class Membership(models.Model):
     # Highest rank first: a member may only manage the roles below their own.
     ROLE_HIERARCHY = (Role.OWNER, Role.ADMIN, Role.MEMBER, Role.VIEWER)
 
+    # Tasks are handed out by the lead of the project alone; the others work on them.
     ROLE_PERMISSIONS = {
         Role.OWNER: frozenset(Permission),
-        Role.ADMIN: frozenset(Permission) - {Permission.DELETE_PROJECT},
+        Role.ADMIN: frozenset(Permission)
+        - {Permission.DELETE_PROJECT, Permission.ADD_TASK},
         Role.MEMBER: frozenset(
-            {Permission.VIEW_PROJECT, Permission.ADD_TASK, Permission.CHANGE_TASK}
+            {Permission.VIEW_PROJECT, Permission.CHANGE_TASK}
         ),
         Role.VIEWER: frozenset({Permission.VIEW_PROJECT}),
     }

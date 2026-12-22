@@ -934,8 +934,8 @@ class ProjectApiTests(TestCase):
         response = self.client.get(self.tasks_url())
         self.assertEqual([task["id"] for task in response.json()], [mine.pk])
 
-    def test_members_can_add_tasks(self):
-        self.login_as(self.member)
+    def test_the_project_lead_adds_a_task(self):
+        self.login_as(self.owner)
         response = self.post(
             self.tasks_url(),
             {
@@ -964,14 +964,21 @@ class ProjectApiTests(TestCase):
             },
         )
 
-    def test_viewers_cannot_add_tasks(self):
-        self.login_as(self.viewer)
-        response = self.post(self.tasks_url(), {"title": "Spec"})
-        self.assertEqual(response.status_code, 403)
+    def test_only_the_project_lead_adds_tasks(self):
+        for user, expected in (
+            (self.admin, 403),
+            (self.member, 403),
+            (self.viewer, 403),
+            (self.outsider, 404),
+        ):
+            with self.subTest(user=user.username):
+                self.login_as(user)
+                response = self.post(self.tasks_url(), {"title": "Spec"})
+                self.assertEqual(response.status_code, expected)
         self.assertFalse(Task.objects.exists())
 
     def test_rejects_a_task_assigned_outside_the_project(self):
-        self.login_as(self.member)
+        self.login_as(self.owner)
         response = self.post(
             self.tasks_url(), {"title": "Spec", "assignee_id": self.outsider.pk}
         )
@@ -990,7 +997,7 @@ class ProjectApiTests(TestCase):
         )
 
     def test_rejects_an_invalid_task(self):
-        self.login_as(self.member)
+        self.login_as(self.owner)
         response = self.post(self.tasks_url(), {"title": ""})
         self.assertEqual(response.status_code, 422)
         self.assertEqual(

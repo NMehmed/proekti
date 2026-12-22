@@ -32,6 +32,7 @@ import type {
   MemberStatus,
   Membership,
   ProjectStatus,
+  Task,
   User,
 } from '../api/types'
 import { useLoad } from '../api/useLoad'
@@ -48,6 +49,7 @@ import { ProjectStatusChips } from '../components/ProjectStatusChips'
 import { RoleChip } from '../components/RoleChip'
 import { StatusChip } from '../components/StatusChip'
 import { TaskCreateDialog } from '../components/TaskCreateDialog'
+import { TaskDetailsDialog } from '../components/TaskDetailsDialog'
 import { formatDate, formatMoment } from '../format'
 import { fill, messages } from '../messages'
 import { fullName } from '../user'
@@ -102,6 +104,8 @@ export function ProjectPage() {
   const [removing, setRemoving] = useState<Membership | null>(null)
   // The participant whose details the lead is looking at; null when nobody is.
   const [viewing, setViewing] = useState<MemberDetails | null>(null)
+  // The task somebody is reading; null when none is.
+  const [viewingTask, setViewingTask] = useState<Task | null>(null)
   const [savingMyStatus, setSavingMyStatus] = useState(false)
 
   const loadProject = useCallback(
@@ -118,12 +122,8 @@ export function ProjectPage() {
   const project = data?.[0]
   const members = data?.[1]
   const tasks = data?.[2]
+  // Only the project's own lead changes or deletes it and hands out its tasks.
   // A lead who is not in the project may look, but not act: the role is null then.
-  const canAddTasks =
-    project !== undefined &&
-    project.role !== null &&
-    project.role !== 'viewer'
-  // Only the project's own lead changes or deletes it.
   const ownsProject = project?.role === 'owner'
   const myMembership = members?.find((member) => member.user.id === user?.id)
 
@@ -366,7 +366,7 @@ export function ProjectPage() {
             <CardHeader
               title={messages.tasks.title}
               action={
-                canAddTasks && (
+                ownsProject && (
                   <Button
                     variant="contained"
                     startIcon={<Add />}
@@ -389,21 +389,28 @@ export function ProjectPage() {
                 {tasks.map((task) => (
                   <ListItem
                     key={task.id}
-                    alignItems="flex-start"
-                    secondaryAction={<StatusChip status={task.status} />}
+                    // Pressing a task shows what it says.
+                    disableGutters
+                    sx={{ gap: 1.5, pr: 0, pl: 0 }}
                   >
-                    <ListItemText
-                      primary={task.title}
-                      secondary={
-                        <>
-                          {task.assignee
-                            ? `${messages.tasks.assignee}: ${task.assignee.username}`
-                            : messages.tasks.noAssignee}
-                          {task.due_date &&
-                            ` · ${messages.tasks.dueDate}: ${formatDate(task.due_date)}`}
-                        </>
-                      }
-                    />
+                    <ListItemButton
+                      onClick={() => setViewingTask(task)}
+                      sx={{ flex: '1 1 auto', minWidth: 0, pr: 0 }}
+                    >
+                      <ListItemText
+                        primary={task.title}
+                        secondary={
+                          <>
+                            {task.assignee
+                              ? `${messages.tasks.assignee}: ${fullName(task.assignee)}`
+                              : messages.tasks.noAssignee}
+                            {task.due_date &&
+                              ` · ${messages.tasks.dueDate}: ${formatDate(task.due_date)}`}
+                          </>
+                        }
+                      />
+                    </ListItemButton>
+                    <StatusChip status={task.status} />
                   </ListItem>
                 ))}
               </List>
@@ -441,6 +448,12 @@ export function ProjectPage() {
         onClose={() => setCreatingTask(false)}
         onCreated={reload}
       />
+      {viewingTask && (
+        <TaskDetailsDialog
+          task={viewingTask}
+          onClose={() => setViewingTask(null)}
+        />
+      )}
       {editing && project && (
         <ProjectEditDialog
           project={project}

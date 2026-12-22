@@ -165,20 +165,34 @@ class RolePermissionTests(TestCase):
         )
         self.assertTrue(all(owner.has_perm(p) for p in Membership.Permission))
 
-    def test_admins_can_do_everything_except_deleting_the_project(self):
+    def test_admins_can_do_everything_except_deleting_the_project_and_adding_tasks(
+        self,
+    ):
         admin = self.membership(Membership.Role.ADMIN)
         self.assertEqual(
             {p for p in Membership.Permission if not admin.has_perm(p)},
-            {Membership.Permission.DELETE_PROJECT},
+            {Membership.Permission.DELETE_PROJECT, Membership.Permission.ADD_TASK},
         )
 
-    def test_members_add_and_change_tasks_but_cannot_delete_them(self):
+    def test_only_the_lead_adds_tasks(self):
+        for role, allowed in (
+            (Membership.Role.OWNER, True),
+            (Membership.Role.ADMIN, False),
+            (Membership.Role.MEMBER, False),
+            (Membership.Role.VIEWER, False),
+        ):
+            with self.subTest(role=role):
+                self.assertEqual(
+                    self.membership(role).has_perm(Membership.Permission.ADD_TASK),
+                    allowed,
+                )
+
+    def test_members_change_tasks_but_neither_add_nor_delete_them(self):
         member = self.membership(Membership.Role.MEMBER)
         self.assertEqual(
             {p for p in Membership.Permission if member.has_perm(p)},
             {
                 Membership.Permission.VIEW_PROJECT,
-                Membership.Permission.ADD_TASK,
                 Membership.Permission.CHANGE_TASK,
             },
         )
