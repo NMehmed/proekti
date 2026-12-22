@@ -1,6 +1,7 @@
 from django.contrib.auth import authenticate, get_user_model, login, logout
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
+from django.db.models import Count, Q
 from django.middleware.csrf import get_token
 from ninja import NinjaAPI, Router
 from ninja.errors import HttpError
@@ -49,13 +50,28 @@ def membership_or_404(request, project_id: int) -> Membership:
         raise HttpError(404, "Project not found.") from None
 
 
-def project_with_role(project: Project, role, lead=None) -> dict:
-    """A project as one user sees it: their role in it and the project's lead."""
+def project_with_role(project: Project, role, lead=None, progress=0) -> dict:
+    """A project as one user sees it: their role in it, the lead and the progress."""
     return {
         **schemas.ProjectOut.model_validate(project).model_dump(),
         "role": role,
         "lead": {"id": lead.pk, "username": lead.username} if lead else None,
+        "progress": progress,
     }
+
+
+def project_progress(project_ids) -> dict:
+    """How far along each project is, by id: its finished tasks as a share of all."""
+    progress = {}
+    for counts in (
+        Task.objects.filter(project_id__in=project_ids)
+        .values("project_id")
+        .annotate(
+            total=Count("pk"), done=Count("pk", filter=Q(status=Task.Status.DONE))
+        )
+    ):
+        progress[counts["project_id"]] = round(100 * counts["done"] / counts["total"])
+    return progress
 
 
 def project_leads(project_ids) -> dict:
@@ -164,8 +180,14 @@ def list_projects(request):
         )
     my_roles = {m.project_id: m.role for m in request.auth.memberships.all()}
     leads = project_leads([project.pk for project in projects])
+    progress = project_progress([project.pk for project in projects])
     return [
-        project_with_role(project, my_roles.get(project.pk), leads.get(project.pk))
+        project_with_role(
+            project,
+            my_roles.get(project.pk),
+            leads.get(project.pk),
+            progress.get(project.pk, 0),
+        )
         for project in projects
     ]
 
@@ -184,7 +206,24 @@ def get_project(request, project_id: int):
     project, membership = visible_project(request, project_id)
     lead = project_leads([project.pk]).get(project.pk)
     role = membership.role if membership else None
-    return project_with_role(project, role, lead)
+    progress = project_progress([project.pk]).get(project.pk, 0)
+    return project_with_role(project, role, lead, progress)
+
+
+@projects_router.patch("/{project_id}", response=schemas.ProjectWithRoleOut)
+def update_project(request, project_id: int, payload: schemas.ProjectUpdateIn):
+    membership = membership_or_404(request, project_id)
+    if membership.role != Membership.Role.OWNER:
+        raise HttpError(403, "Only the project lead can change the project.")
+    project = membership.project
+    project.status = payload.status
+    project.save(update_fields=["status"])
+    return project_with_role(
+        project,
+        membership.role,
+        project_leads([project.pk]).get(project.pk),
+        project_progress([project.pk]).get(project.pk, 0),
+    )
 
 
 @projects_router.get("/{project_id}/members", response=list[schemas.MembershipOut])

@@ -322,6 +322,9 @@ class ProjectApiTests(TestCase):
                 "name": "Artemis",
                 "description": "Moon base",
                 "due_date": DUE.isoformat(),
+                "status": "active",
+                "is_overdue": False,
+                "progress": 0,
                 "role": "owner",
                 "lead": {"id": self.outsider.pk, "username": "erin"},
             },
@@ -329,6 +332,79 @@ class ProjectApiTests(TestCase):
         self.assertEqual(artemis.created_by, self.outsider)
         self.assertEqual(
             artemis.memberships.get(user=self.outsider).role, Membership.Role.OWNER
+        )
+
+    def test_shows_the_progress_as_the_share_of_finished_tasks(self):
+        for number, status in enumerate(("todo", "done", "todo", "done")):
+            Task.objects.create(
+                project=self.project, title=f"Task {number}", status=status
+            )
+        self.login_as(self.outsider)
+        response = self.client.get("/api/projects")
+        # Zephyr has no tasks, so it is at zero.
+        self.assertEqual(
+            [(project["name"], project["progress"]) for project in response.json()],
+            [("Apollo", 50), ("Zephyr", 0)],
+        )
+        self.assertEqual(
+            self.client.get(f"/api/projects/{self.project.pk}").json()["progress"], 50
+        )
+
+    def test_shows_whether_a_project_is_overdue(self):
+        Project.objects.filter(pk=self.other.pk).update(
+            due_date=date.today() - timedelta(days=1)
+        )
+        self.login_as(self.outsider)
+        response = self.client.get("/api/projects")
+        self.assertEqual(
+            [(project["name"], project["is_overdue"]) for project in response.json()],
+            [("Apollo", False), ("Zephyr", True)],
+        )
+
+    def patch_status(self, project, status):
+        return self.client.patch(
+            f"/api/projects/{project.pk}", {"status": status}, content_type="application/json"
+        )
+
+    def test_the_project_lead_changes_the_status(self):
+        self.login_as(self.owner)
+        response = self.patch_status(self.project, "paused")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "paused")
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.status, Project.Status.PAUSED)
+
+    def test_a_finished_project_is_not_overdue_any_more(self):
+        Project.objects.filter(pk=self.other.pk).update(
+            due_date=date.today() - timedelta(days=1)
+        )
+        self.login_as(self.outsider)
+        response = self.patch_status(self.other, "finished")
+        self.assertEqual(response.status_code, 200)
+        self.assertIs(response.json()["is_overdue"], False)
+
+    def test_only_the_project_lead_changes_the_status(self):
+        # Participants get a refusal; a lead who is not in the project cannot even see it.
+        for user, expected in (
+            (self.admin, 403),
+            (self.member, 403),
+            (self.viewer, 403),
+            (self.outsider, 404),
+        ):
+            with self.subTest(user=user.username):
+                self.login_as(user)
+                self.assertEqual(
+                    self.patch_status(self.project, "finished").status_code, expected
+                )
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.status, Project.Status.ACTIVE)
+
+    def test_rejects_an_unknown_status(self):
+        self.login_as(self.owner)
+        response = self.patch_status(self.project, "archived")
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"][0]["loc"], ["body", "payload", "status"]
         )
 
     def test_project_detail_shows_my_role(self):

@@ -43,6 +43,9 @@ export const messages = {
     dueOn: 'Краен срок: {date}',
     lead: 'Ръководител: {name}',
     noLead: 'Без ръководител',
+    status: 'Статус',
+    overdue: 'Просрочен',
+    progress: 'Изпълнение: {percent}%',
   },
   members: {
     title: 'Членове',
@@ -75,6 +78,11 @@ export const messages = {
     todo: 'Да се направи',
     in_progress: 'В процес',
     done: 'Готово',
+  },
+  projectStatuses: {
+    active: 'Активен',
+    paused: 'На пауза',
+    finished: 'Завършен',
   },
   notFound: {
     title: 'Страницата не е намерена',
