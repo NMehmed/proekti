@@ -195,6 +195,8 @@ class Task(models.Model):
     review_decided_at = models.DateTimeField(null=True, blank=True)
     # What the assignee wrote about how the task was done; empty until they do.
     report = models.TextField(blank=True)
+    # When the report was written; None while there is no report.
+    report_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         constraints = [

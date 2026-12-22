@@ -230,6 +230,7 @@ class SchemaTests(TestCase):
                 "review_decision": "",
                 "review_decided_at": None,
                 "report": "",
+                "report_at": None,
             },
         )
 

@@ -530,9 +530,14 @@ def update_task(request, project_id: int, task_id: int, payload: schemas.TaskUpd
         raise DjangoValidationError({"report": ["A finished task needs its report."]})
     for field, value in changes.items():
         setattr(task, field, value)
+    saved = list(changes)
+    # A report carries the moment it was written; emptied, it takes it along.
+    if "report" in changes:
+        task.report_at = timezone.now() if task.report else None
+        saved.append("report_at")
     try:
         # updated_at moves only when it is named here; it makes the change an activity.
-        task.save(update_fields=[*changes, "updated_at"])
+        task.save(update_fields=[*saved, "updated_at"])
     except DjangoValidationError as exc:
         raise renamed_validation_error(exc, {"assignee": "assignee_id"}) from None
     return task
@@ -673,6 +678,77 @@ def delete_task(request, project_id: int, task_id: int):
         task.delete()
         Project.objects.filter(pk=project_id).update(updated_at=timezone.now())
     return 204, None
+
+
+@projects_router.get("/{project_id}/reports", response=schemas.ReportsOut)
+def list_reports(request, project_id: int):
+    """The lead's overview of the reports in a project: the tasks that wait for
+    their decision, oldest first, and the latest report of every participant."""
+    _, requester = visible_project(request, project_id)
+    waiting = [
+        {
+            "task_id": task.pk,
+            "title": task.title,
+            "assignee": (
+                schemas.UserOut.model_validate(task.assignee).model_dump()
+                if task.assignee
+                else None
+            ),
+            "report": task.report,
+            "review_requested_at": task.review_requested_at,
+        }
+        for task in (
+            Task.objects.filter(
+                project_id=project_id, review_requested_at__isnull=False
+            )
+            .select_related("assignee")
+            .order_by("review_requested_at", "pk")
+        )
+    ]
+    # Who has reported how many tasks, and which report is their latest.
+    latest = {}
+    reported = {}
+    for task in Task.objects.filter(
+        project_id=project_id, report_at__isnull=False
+    ).order_by("assignee_id", "-report_at", "-pk"):
+        reported[task.assignee_id] = reported.get(task.assignee_id, 0) + 1
+        latest.setdefault(task.assignee_id, task)
+    plates = member_task_counts(project_id)
+    participants = []
+    # In the order of the members list.
+    for member in (
+        Membership.objects.filter(project_id=project_id)
+        .select_related("user")
+        .order_by("user__username")
+    ):
+        newest = latest.get(member.user_id)
+        participants.append(
+            {
+                **schemas.MembershipOut.model_validate(member).model_dump(),
+                "task_count": plates[member.user_id][0]
+                if member.user_id in plates
+                else 0,
+                "reported_tasks": reported.get(member.user_id, 0),
+                "latest_report": (
+                    schemas.LatestReportOut(
+                        task_id=newest.pk,
+                        title=newest.title,
+                        status=newest.status,
+                        review_requested_at=newest.review_requested_at,
+                        review_decision=newest.review_decision,
+                        report=newest.report,
+                        report_at=newest.report_at,
+                    ).model_dump()
+                    if newest is not None
+                    else None
+                ),
+            }
+        )
+    if requester is None:
+        # A lead who is not in the project does not get the assignees' emails.
+        waiting = without_emails(waiting, "assignee")
+        participants = without_emails(participants, "user")
+    return {"waiting": waiting, "participants": participants}
 
 
 api.add_router("/auth", auth_router)

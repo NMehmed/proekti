@@ -1066,6 +1066,7 @@ class ProjectApiTests(TestCase):
                 "review_decision": "",
                 "review_decided_at": None,
                 "report": "",
+                "report_at": None,
             },
         )
 
@@ -1711,6 +1712,157 @@ class ProjectApiTests(TestCase):
         response = self.client.post(self.review_url(task))
         self.assertEqual(response.status_code, 200)
 
+    def reports_url(self):
+        return f"/api/projects/{self.project.pk}/reports"
+
+    def membership_id(self, user):
+        return self.project.memberships.get(user=user).pk
+
+    def reported_task(self, assignee, title, report, day, **fields):
+        """A task whose assignee reported on a known day of January 2026."""
+        task = Task.objects.create(
+            project=self.project, title=title, assignee=assignee, **fields
+        )
+        Task.objects.filter(pk=task.pk).update(
+            report=report, report_at=datetime(2026, 1, day, tzinfo=timezone.utc)
+        )
+        return task
+
+    def test_the_reports_show_what_waits_and_everybodys_latest_report(self):
+        self.reported_task(self.member, "Earlier", "First report.", 1)
+        waiting = self.reported_task(
+            self.member, "Waiting", "Please look.", 2, status="done"
+        )
+        # Sent for review only after the latest report below was written.
+        Task.objects.filter(pk=waiting.pk).update(
+            review_requested_at=datetime(2026, 1, 4, tzinfo=timezone.utc)
+        )
+        latest = self.reported_task(
+            self.member, "Latest", "Latest report.", 3, status="done"
+        )
+        Task.objects.create(project=self.project, title="Unreported", assignee=self.admin)
+        self.login_as(self.owner)
+        response = self.client.get(self.reports_url())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {
+                "waiting": [
+                    {
+                        "task_id": waiting.pk,
+                        "title": "Waiting",
+                        "assignee": user_json(self.member),
+                        "report": "Please look.",
+                        "review_requested_at": "2026-01-04T00:00:00Z",
+                    }
+                ],
+                # In the order of the members list.
+                "participants": [
+                    {
+                        "id": self.membership_id(self.owner),
+                        "user": user_json(self.owner),
+                        "role": "owner",
+                        "task_count": 0,
+                        "reported_tasks": 0,
+                        "latest_report": None,
+                    },
+                    {
+                        "id": self.membership_id(self.admin),
+                        "user": user_json(self.admin),
+                        "role": "admin",
+                        "task_count": 1,
+                        "reported_tasks": 0,
+                        "latest_report": None,
+                    },
+                    {
+                        "id": self.membership_id(self.member),
+                        "user": user_json(self.member),
+                        "role": "member",
+                        "task_count": 3,
+                        "reported_tasks": 3,
+                        "latest_report": {
+                            "task_id": latest.pk,
+                            "title": "Latest",
+                            "status": "done",
+                            "review_requested_at": None,
+                            "review_decision": "",
+                            "report": "Latest report.",
+                            "report_at": "2026-01-03T00:00:00Z",
+                        },
+                    },
+                    {
+                        "id": self.membership_id(self.viewer),
+                        "user": user_json(self.viewer),
+                        "role": "viewer",
+                        "task_count": 0,
+                        "reported_tasks": 0,
+                        "latest_report": None,
+                    },
+                ],
+            },
+        )
+
+    def test_what_waits_is_listed_oldest_first(self):
+        first = self.reported_task(self.member, "First", "A report.", 1, status="done")
+        second = self.reported_task(self.admin, "Second", "Another.", 2, status="done")
+        # The later report was sent first.
+        for task, day in ((second, 3), (first, 5)):
+            Task.objects.filter(pk=task.pk).update(
+                review_requested_at=datetime(2026, 1, day, tzinfo=timezone.utc)
+            )
+        self.login_as(self.owner)
+        rows = self.client.get(self.reports_url()).json()["waiting"]
+        self.assertEqual([row["title"] for row in rows], ["Second", "First"])
+
+    def test_writing_a_report_marks_when(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        self.login_as(self.member)
+        self.patch_task(task, {"report": "Written."})
+        task.refresh_from_db()
+        self.assertIsNotNone(task.report_at)
+        # A change of the status alone leaves the moment of the report alone.
+        moment = task.report_at
+        self.patch_task(task, {"status": "in_progress"})
+        task.refresh_from_db()
+        self.assertEqual(task.report_at, moment)
+        # Emptied, the report takes its moment with it.
+        self.patch_task(task, {"report": ""})
+        task.refresh_from_db()
+        self.assertIsNone(task.report_at)
+
+    def test_a_lead_who_is_only_looking_reads_the_reports_without_emails(self):
+        self.member.email = "carol@example.com"
+        self.member.save()
+        waiting = self.reported_task(
+            self.member, "Waiting", "Please look.", 1, status="done"
+        )
+        Task.objects.filter(pk=waiting.pk).update(
+            review_requested_at=datetime(2026, 1, 2, tzinfo=timezone.utc)
+        )
+        self.login_as(self.viewer)
+        reports = self.client.get(self.reports_url()).json()
+        carol = next(
+            row for row in reports["participants"] if row["user"]["username"] == "carol"
+        )
+        self.assertEqual(carol["user"]["email"], "carol@example.com")
+        self.assertEqual(reports["waiting"][0]["assignee"]["email"], "carol@example.com")
+        self.login_as(self.outsider)
+        reports = self.client.get(self.reports_url()).json()
+        carol = next(
+            row for row in reports["participants"] if row["user"]["username"] == "carol"
+        )
+        self.assertEqual(carol["user"]["email"], "")
+        self.assertEqual(reports["waiting"][0]["assignee"]["email"], "")
+
+    def test_a_stranger_gets_no_reports(self):
+        self.login_as(self.stranger)
+        self.assertEqual(self.client.get(self.reports_url()).status_code, 404)
+
+    def test_an_anonymous_request_for_the_reports_is_refused(self):
+        self.assertEqual(Client().get(self.reports_url()).status_code, 401)
+
     def test_an_anonymous_request_to_delete_a_task_is_refused(self):
         task = Task.objects.create(
             project=self.project, title="Spec", assignee=self.member
@@ -1754,6 +1906,7 @@ class ProjectApiTests(TestCase):
                 "review_decision": "",
                 "review_decided_at": None,
                 "report": "",
+                "report_at": None,
             },
         )
 

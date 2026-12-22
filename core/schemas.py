@@ -224,6 +224,50 @@ class TaskOut(Schema):
     review_decision: Literal["", Task.Review.APPROVED, Task.Review.RETURNED]
     review_decided_at: datetime | None
     report: str
+    report_at: datetime | None
+
+
+class LatestReportOut(Schema):
+    """The report a participant wrote most recently, on the task it belongs to."""
+
+    task_id: int
+    title: str
+    status: Task.Status
+    # Whether that task waits for the lead, and what the lead decided about it.
+    review_requested_at: datetime | None
+    review_decision: Literal["", Task.Review.APPROVED, Task.Review.RETURNED]
+    report: str
+    report_at: datetime
+
+
+class WaitingReportOut(Schema):
+    """A finished task that waits for the lead to look at it."""
+
+    task_id: int
+    title: str
+    assignee: UserOut | None
+    report: str
+    review_requested_at: datetime
+
+
+class ParticipantReportsOut(Schema):
+    """A participant of the project on the lead's overview of reports."""
+
+    id: int
+    user: UserOut
+    role: Membership.Role
+    # How many tasks they have in the project, and how many of them carry a report.
+    task_count: int
+    reported_tasks: int
+    # None when nothing they were assigned carries a report.
+    latest_report: LatestReportOut | None
+
+
+class ReportsOut(Schema):
+    """The lead's overview of the reports in a project."""
+
+    waiting: list[WaitingReportOut]
+    participants: list[ParticipantReportsOut]
 
 
 class TaskDecisionIn(Schema):

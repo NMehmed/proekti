@@ -47,6 +47,7 @@ import { PageLoader } from '../components/PageLoader'
 import { ProjectDeleteDialog } from '../components/ProjectDeleteDialog'
 import { ProjectEditDialog } from '../components/ProjectEditDialog'
 import { ProjectProgress } from '../components/ProjectProgress'
+import { ProjectReports } from '../components/ProjectReports'
 import { ProjectStatusChips } from '../components/ProjectStatusChips'
 import { RoleChip } from '../components/RoleChip'
 import { StatusChip } from '../components/StatusChip'
@@ -128,6 +129,7 @@ export function ProjectPage() {
         api.getProject(id),
         api.listMembers(id),
         api.listTasks(id),
+        api.listReports(id),
       ]),
     [id],
   )
@@ -136,6 +138,7 @@ export function ProjectPage() {
   const project = data?.[0]
   const members = data?.[1]
   const tasks = data?.[2]
+  const reports = data?.[3]
   // Only the project's own lead changes or deletes it and hands out its tasks.
   // A lead who is not in the project may look, but not act: the role is null then.
   const ownsProject = project?.role === 'owner'
@@ -180,6 +183,12 @@ export function ProjectPage() {
     } finally {
       setSavingMyStatus(false)
     }
+  }
+
+  // A task pressed on the reports is read in its window, as from the task list.
+  function openTask(taskId: number) {
+    const task = tasks?.find((candidate) => candidate.id === taskId)
+    if (task) setViewingTask(task)
   }
 
   return (
@@ -481,6 +490,11 @@ export function ProjectPage() {
             )}
           </Card>
         </Box>
+      )}
+
+      {/* The overview of the reports is for leads: the project's own and one looking in. */}
+      {project && tasks && reports && user?.is_project_lead && (
+        <ProjectReports reports={reports} onOpenTask={openTask} />
       )}
 
       <MemberAddDialog

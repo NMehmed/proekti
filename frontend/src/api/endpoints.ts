@@ -9,6 +9,7 @@ import type {
   ProjectStatusInput,
   ProjectWithRole,
   ProjectInput,
+  Reports,
   Task,
   TaskComment,
   TaskDecisionInput,
@@ -116,6 +117,11 @@ export const addTaskComment = (projectId: number, taskId: number, text: string) 
   request<TaskComment>('POST', `/api/projects/${projectId}/tasks/${taskId}/comments`, {
     text,
   })
+
+// The lead's overview of the reports in a project: what waits for them and
+// what every participant reported last.
+export const listReports = (projectId: number) =>
+  request<Reports>('GET', `/api/projects/${projectId}/reports`)
 
 // Deletes a task; for the lead of the project.
 export const deleteTask = (projectId: number, taskId: number) =>

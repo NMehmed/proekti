@@ -106,6 +106,14 @@ export const messages = {
     noTasks: 'Няма възложени задачи.',
     openDetails: 'Виж детайлите',
   },
+  // The lead's overview of the reports in a project.
+  reports: {
+    title: 'Отчети',
+    waiting: 'Изискват внимание',
+    latest: 'Последен отчет на всеки участник',
+    reportedOn: 'Задача „{title}“ · отчет на {moment}',
+    noReport: 'Без отчет',
+  },
   tasks: {
     title: 'Задачи',
     create: 'Нова задача',
