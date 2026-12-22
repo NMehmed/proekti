@@ -7,11 +7,14 @@ import {
   CardActionArea,
   CardContent,
   Stack,
+  ToggleButton,
+  ToggleButtonGroup,
   Typography,
 } from '@mui/material'
 import Add from '@mui/icons-material/Add'
 import { Link as RouterLink, useNavigate } from 'react-router-dom'
 import * as api from '../api/endpoints'
+import type { ProjectStatus, ProjectWithRole } from '../api/types'
 import { useLoad } from '../api/useLoad'
 import { useAuth } from '../auth/authContext'
 import { ProjectCreateDialog } from '../components/ProjectCreateDialog'
@@ -22,12 +25,28 @@ import { ProjectStatusChips } from '../components/ProjectStatusChips'
 import { formatDateTime } from '../format'
 import { fill, messages } from '../messages'
 
+// "all" shows everything and "overdue" cuts across the three statuses.
+type ProjectFilter = 'all' | ProjectStatus | 'overdue'
+
+// In the order the filters are offered.
+const projectFilters: ProjectFilter[] = ['all', 'active', 'finished', 'paused', 'overdue']
+
+const filterLabels: Record<ProjectFilter, string> = messages.projects.filters
+
+function matchesFilter(project: ProjectWithRole, filter: ProjectFilter): boolean {
+  if (filter === 'all') return true
+  if (filter === 'overdue') return project.is_overdue
+  return project.status === filter
+}
+
 export function ProjectsPage() {
   const { user } = useAuth()
   const navigate = useNavigate()
   const [creating, setCreating] = useState(false)
+  const [filter, setFilter] = useState<ProjectFilter>('all')
 
   const { data: projects, error, reload } = useLoad(api.listProjects, 'projects')
+  const shown = projects?.filter((project) => matchesFilter(project, filter))
 
   return (
     <Stack spacing={3}>
@@ -86,6 +105,31 @@ export function ProjectsPage() {
         </Alert>
       )}
 
+      {projects && projects.length > 0 && (
+        <>
+          <ToggleButtonGroup
+            exclusive
+            size="small"
+            value={filter}
+            onChange={(_event, chosen: ProjectFilter | null) => {
+              // Clicking the chosen filter again clears the choice, so it is kept.
+              if (chosen !== null) setFilter(chosen)
+            }}
+            aria-label={messages.projects.filterLabel}
+            sx={{ flexWrap: 'wrap' }}
+          >
+            {projectFilters.map((option) => (
+              <ToggleButton key={option} value={option}>
+                {filterLabels[option]}
+              </ToggleButton>
+            ))}
+          </ToggleButtonGroup>
+          {shown?.length === 0 && (
+            <Alert severity="info">{messages.projects.noneInFilter}</Alert>
+          )}
+        </>
+      )}
+
       <Box
         sx={{
           display: 'grid',
@@ -97,7 +141,7 @@ export function ProjectsPage() {
           },
         }}
       >
-        {projects?.map((project) => (
+        {shown?.map((project) => (
           <Card key={project.id}>
             <CardActionArea
               component={RouterLink}
