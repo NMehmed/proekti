@@ -36,12 +36,19 @@ class UserOut(Schema):
 
 
 class UserUpdateIn(Schema):
-    """The personal information a user may edit; the username is not part of it."""
+    """The personal information a user may edit; the username is not part of it.
+    Each field is optional: what is left out stays as it is."""
 
-    first_name: str = Field(max_length=150)
-    last_name: str = Field(max_length=150)
-    email: str = Field(max_length=254)
-    position: str = Field(max_length=100)
+    first_name: str | None = Field(default=None, max_length=150)
+    last_name: str | None = Field(default=None, max_length=150)
+    email: str | None = Field(default=None, max_length=254)
+    position: str | None = Field(default=None, max_length=100)
+
+    @field_validator("first_name", "last_name", "email", "position", mode="before")
+    @classmethod
+    def cut_space(cls, value):
+        # A name of spaces is no name, and an address does not start with one.
+        return value.strip() if isinstance(value, str) else value
 
     @field_validator("email")
     @classmethod
@@ -62,6 +69,16 @@ class UserOptionOut(Schema):
     username: str
 
 
+class ProjectLeadOut(Schema):
+    """Who leads a project, as everybody who sees the project may know them;
+    the email is not part of it."""
+
+    id: int
+    username: str
+    first_name: str
+    last_name: str
+
+
 class CsrfOut(Schema):
     csrf_token: str
 
@@ -75,6 +92,12 @@ class ProjectIn(Schema):
     name: str = Field(min_length=1, max_length=200)
     description: str = ""
     due_date: date
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def cut_space(cls, value):
+        # A name of spaces is no name.
+        return value.strip() if isinstance(value, str) else value
 
     @field_validator("due_date")
     @classmethod
@@ -103,6 +126,12 @@ class ProjectUpdateIn(Schema):
     description: str | None = None
     due_date: date | None = None
 
+    @field_validator("name", mode="before")
+    @classmethod
+    def cut_space(cls, value):
+        # A name of spaces is no name.
+        return value.strip() if isinstance(value, str) else value
+
 
 class ProjectWithRoleOut(ProjectOut):
     """A project as one user sees it: their role in it and the project's lead.
@@ -111,7 +140,7 @@ class ProjectWithRoleOut(ProjectOut):
     """
 
     role: Membership.Role | None
-    lead: UserOptionOut | None
+    lead: ProjectLeadOut | None
     # The share of the project's tasks that are finished, in whole percent.
     progress: int
     # When something last happened in the project.

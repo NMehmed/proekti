@@ -55,7 +55,7 @@ import { TaskDetailsDialog } from '../components/TaskDetailsDialog'
 import { TaskEditDialog } from '../components/TaskEditDialog'
 import { formatDate, formatMoment } from '../format'
 import { fill, messages } from '../messages'
-import { fullName } from '../user'
+import { fullName, nameWithUsername } from '../user'
 
 const projectStatuses: ProjectStatus[] = ['active', 'paused', 'finished']
 const memberStatuses: MemberStatus[] = ['active', 'inactive']
@@ -71,7 +71,7 @@ const taskFilterLabels: Record<TaskFilter, string> = messages.tasks.filters
 function displayName(user: User, currentUser: User | null): string {
   return currentUser?.id === user.id
     ? `${fullName(user)} ${messages.members.you}`
-    : fullName(user)
+    : nameWithUsername(user)
 }
 
 // The avatar and the two lines of text of a participant's row.
@@ -234,7 +234,9 @@ export function ProjectPage() {
             </Stack>
             <Typography color="text.secondary" sx={{ mt: 0.5 }}>
               {project.lead
-                ? fill(messages.projects.lead, { name: project.lead.username })
+                ? fill(messages.projects.lead, {
+                    name: nameWithUsername(project.lead),
+                  })
                 : messages.projects.noLead}
             </Typography>
             {project.description && (
@@ -401,24 +403,27 @@ export function ProjectPage() {
               </CardContent>
             ) : (
               <>
-                <Box sx={{ px: 2, pt: 1.5 }}>
-                  <ToggleButtonGroup
-                    exclusive
-                    size="small"
-                    value={taskFilter}
-                    onChange={(_event, chosen: TaskFilter | null) => {
-                      // Clicking the chosen filter again clears the choice, so it is kept.
-                      if (chosen !== null) setTaskFilter(chosen)
-                    }}
-                    aria-label={messages.tasks.filterLabel}
-                  >
-                    {taskFilters.map((option) => (
-                      <ToggleButton key={option} value={option}>
-                        {taskFilterLabels[option]}
-                      </ToggleButton>
-                    ))}
-                  </ToggleButtonGroup>
-                </Box>
+                {/* "Mine" means something only for somebody who is in the project. */}
+                {myMembership && (
+                  <Box sx={{ px: 2, pt: 1.5 }}>
+                    <ToggleButtonGroup
+                      exclusive
+                      size="small"
+                      value={taskFilter}
+                      onChange={(_event, chosen: TaskFilter | null) => {
+                        // Clicking the chosen filter again clears the choice, so it is kept.
+                        if (chosen !== null) setTaskFilter(chosen)
+                      }}
+                      aria-label={messages.tasks.filterLabel}
+                    >
+                      {taskFilters.map((option) => (
+                        <ToggleButton key={option} value={option}>
+                          {taskFilterLabels[option]}
+                        </ToggleButton>
+                      ))}
+                    </ToggleButtonGroup>
+                  </Box>
+                )}
                 {shownTasks?.length === 0 ? (
                   <Box sx={{ p: 2 }}>
                     <Alert severity="info">{messages.tasks.noneMine}</Alert>
@@ -430,7 +435,7 @@ export function ProjectPage() {
                         key={task.id}
                         // Pressing a task shows what it says.
                         disableGutters
-                        sx={{ gap: 1.5, pr: 0, pl: 0 }}
+                        sx={{ gap: 1.5, pr: 2, pl: 0 }}
                       >
                         <ListItemButton
                           onClick={() => setViewingTask(task)}
@@ -441,7 +446,7 @@ export function ProjectPage() {
                             secondary={
                               <>
                                 {task.assignee
-                                  ? `${messages.tasks.assignee}: ${fullName(task.assignee)}`
+                                  ? `${messages.tasks.assignee}: ${nameWithUsername(task.assignee)}`
                                   : messages.tasks.noAssignee}
                                 {task.due_date &&
                                   ` · ${messages.tasks.dueDate}: ${formatDate(task.due_date)}`}
@@ -503,7 +508,11 @@ export function ProjectPage() {
         ) : (
           <TaskDetailsDialog
             task={viewingTask}
-            canSetStatus={viewingTask.assignee?.id === user?.id}
+            // Whoever does the task says how far it is, unless they only watch.
+            canSetStatus={
+              project?.role !== 'viewer' &&
+              viewingTask.assignee?.id === user?.id
+            }
             onClose={() => setViewingTask(null)}
             onSaved={reload}
           />

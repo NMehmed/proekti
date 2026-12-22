@@ -28,6 +28,14 @@ export interface UserOption {
   username: string
 }
 
+// Who leads a project, as everybody who sees the project may know them; no email.
+export interface ProjectLead {
+  id: number
+  username: string
+  first_name: string
+  last_name: string
+}
+
 export interface Project {
   id: number
   name: string
@@ -45,7 +53,7 @@ export interface ProjectWithRole extends Project {
   // The user's role in the project; null when they may only look into it.
   role: Role | null
   // The project's lead.
-  lead: UserOption | null
+  lead: ProjectLead | null
   // The share of the project's tasks that are finished, in whole percent.
   progress: number
   // When something last happened in the project.

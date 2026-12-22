@@ -49,7 +49,7 @@ export const messages = {
     delete: 'Изтрий проект',
     deleteTitle: 'Да се изтрие ли проектът?',
     deleteQuestion:
-      'Проектът „{name}“ се изтрия завинаги заедно със задачите си. Това не може да се отмени.',
+      'Проектът „{name}“ се изтрива завинаги заедно със задачите си. Това не може да се отмени.',
     leadsOnly: 'Проекти създават само ръководители.',
     name: 'Име',
     description: 'Описание',
@@ -100,7 +100,9 @@ export const messages = {
     },
     tasksCount: 'Възложени задачи: {count}',
     doneTasks: 'Изпълнени: {count}',
-    lastActivity: 'Последна активност: {date}',
+    // Any change to the participant's tasks counts, the lead's too, so the label says that.
+    lastTaskChange: 'Последна промяна по задачите: {date}',
+    addedOn: 'Добавен на {date}',
     noTasks: 'Няма възложени задачи.',
     openDetails: 'Виж детайлите',
   },
@@ -125,7 +127,7 @@ export const messages = {
     delete: 'Изтрий задача',
     deleteTitle: 'Да се изтрие ли задачата?',
     deleteQuestion:
-      'Задача „{title}“ се изтрия завинаги. Това не може да се отмени.',
+      'Задача „{title}“ се изтрива завинаги. Това не може да се отмени.',
     empty: 'Все още няма задачи.',
   },
   roles: {

@@ -251,6 +251,36 @@ class ProfileApiTests(TestCase):
         self.assertEqual(response.status_code, 422)
         self.assertEqual(response.json()["detail"][0]["loc"], ["body", "payload", "position"])
 
+    def test_each_field_may_be_changed_on_its_own(self):
+        response = self.patch_me(first_name="Alice")
+        self.alice.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), user_json(self.alice))
+        self.assertEqual((self.alice.first_name, self.alice.email), ("Alice", "alice@example.com"))
+
+    def test_the_space_around_a_value_is_cut_off(self):
+        response = self.patch_me(
+            first_name="  Alice  ", last_name="   ", email="  alice@example.com  "
+        )
+        self.alice.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            (self.alice.first_name, self.alice.last_name, self.alice.email),
+            ("Alice", "", "alice@example.com"),
+        )
+
+    def test_a_field_cannot_be_emptied_with_null(self):
+        response = self.patch_me(first_name=None)
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["detail"][0]["loc"], ["body", "payload", "first_name"])
+        self.alice.refresh_from_db()
+        self.assertEqual(self.alice.first_name, "")
+
+    def test_an_update_with_nothing_in_it_is_refused(self):
+        response = self.patch_me()
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), {"detail": "Nothing to change."})
+
     def test_the_user_list_still_gives_usernames_only(self):
         self.patch_me(first_name="Alice", last_name="Smith", position="Developer")
         # Anyone can register and reach that list, so it does not carry the profile;
@@ -344,7 +374,24 @@ class ProjectApiTests(TestCase):
         response = self.client.get("/api/projects")
         self.assertEqual(
             [project["lead"] for project in response.json()],
-            [{"id": self.owner.pk, "username": "alice"}],
+            [{"id": self.owner.pk, "username": "alice", "first_name": "", "last_name": ""}],
+        )
+
+    def test_the_lead_of_a_project_comes_with_their_name(self):
+        User.objects.filter(pk=self.owner.pk).update(
+            first_name="Alice", last_name="Smith"
+        )
+        self.login_as(self.viewer)
+        response = self.client.get(f"/api/projects/{self.project.pk}")
+        # For everybody who sees the project; the email is not part of it.
+        self.assertEqual(
+            response.json()["lead"],
+            {
+                "id": self.owner.pk,
+                "username": "alice",
+                "first_name": "Alice",
+                "last_name": "Smith",
+            },
         )
 
     def test_a_project_without_a_lead_says_so(self):
@@ -404,7 +451,12 @@ class ProjectApiTests(TestCase):
                 "is_overdue": False,
                 "progress": 0,
                 "role": "owner",
-                "lead": {"id": self.outsider.pk, "username": "erin"},
+                "lead": {
+                    "id": self.outsider.pk,
+                    "username": "erin",
+                    "first_name": "",
+                    "last_name": "",
+                },
                 "last_activity_at": api_timestamp(artemis.updated_at),
             },
         )
@@ -428,6 +480,43 @@ class ProjectApiTests(TestCase):
         self.assertEqual(
             self.client.get(f"/api/projects/{self.project.pk}").json()["progress"], 50
         )
+
+    def test_progress_is_counted_down_so_a_hundred_means_everything_is_done(self):
+        for number in range(3):
+            Task.objects.create(
+                project=self.project,
+                title=f"Task {number}",
+                status="done" if number < 2 else "todo",
+            )
+        self.login_as(self.outsider)
+        # Two of three are done; rounding would already say 67.
+        self.assertEqual(
+            self.client.get(f"/api/projects/{self.project.pk}").json()["progress"], 66
+        )
+        Task.objects.update(status="done")
+        self.assertEqual(
+            self.client.get(f"/api/projects/{self.project.pk}").json()["progress"], 100
+        )
+
+    def test_a_creator_who_left_the_project_is_not_shown_as_its_lead(self):
+        abandoned = Project.objects.create(
+            name="Abandoned", created_by=self.member, due_date=DUE
+        )
+        abandoned.memberships.all().delete()
+        self.login_as(self.outsider)
+        response = self.client.get(f"/api/projects/{abandoned.pk}")
+        self.assertIsNone(response.json()["lead"])
+
+    def test_rejects_a_name_of_only_spaces(self):
+        self.login_as(self.owner)
+        response = self.post(
+            "/api/projects", {"name": "   ", "due_date": DUE.isoformat()}
+        )
+        self.assertEqual(response.status_code, 422)
+        response = self.patch_project(self.project, {"name": "   "})
+        self.assertEqual(response.status_code, 422)
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.name, "Apollo")
 
     def test_shows_whether_a_project_is_overdue(self):
         Project.objects.filter(pk=self.other.pk).update(
@@ -468,7 +557,7 @@ class ProjectApiTests(TestCase):
             (self.admin, 403),
             (self.member, 403),
             (self.viewer, 403),
-            (self.outsider, 404),
+            (self.outsider, 403),
         ):
             with self.subTest(user=user.username):
                 self.login_as(user)
@@ -524,7 +613,7 @@ class ProjectApiTests(TestCase):
             (self.admin, 403),
             (self.member, 403),
             (self.viewer, 403),
-            (self.outsider, 404),
+            (self.outsider, 403),
         ):
             with self.subTest(user=user.username):
                 self.login_as(user)
@@ -566,11 +655,15 @@ class ProjectApiTests(TestCase):
         self.assertEqual(self.project.name, "Artemis")
         self.assertEqual(self.project.due_date, yesterday)
 
-    def test_a_change_with_nothing_in_it_leaves_the_project_as_it_is(self):
+    def test_a_change_with_nothing_in_it_is_refused_and_leaves_the_project_as_it_is(
+        self,
+    ):
         self.login_as(self.owner)
         response = self.patch_project(self.project, {})
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["name"], "Apollo")
+        # An empty change says nothing, so it is refused instead of counting as a save.
+        self.assertEqual(response.status_code, 400)
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.name, "Apollo")
 
     def project_url(self):
         return f"/api/projects/{self.project.pk}"
@@ -593,7 +686,7 @@ class ProjectApiTests(TestCase):
             (self.admin, 403),
             (self.member, 403),
             (self.viewer, 403),
-            (self.outsider, 404),
+            (self.outsider, 403),
         ):
             with self.subTest(user=user.username):
                 self.login_as(user)
@@ -605,7 +698,6 @@ class ProjectApiTests(TestCase):
         # The half second keeps the expected JSON form from losing the milliseconds.
         start = datetime(2026, 1, 1, 12, 0, 0, 500000, tzinfo=timezone.utc)
         day = timedelta(days=1)
-        # A participant was added a day after the project, a task a day after that.
         Project.objects.update(updated_at=start)
         Membership.objects.update(created_at=start + day)
         task = Task.objects.create(project=self.project, title="Spec")
@@ -662,21 +754,29 @@ class ProjectApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIsNone(response.json()["role"])
         self.assertEqual(
-            response.json()["lead"], {"id": self.owner.pk, "username": "alice"}
+            response.json()["lead"],
+            {"id": self.owner.pk, "username": "alice", "first_name": "", "last_name": ""},
         )
         self.assertEqual(len(self.client.get(self.members_url()).json()), 4)
         self.assertEqual(self.client.get(self.tasks_url()).status_code, 200)
 
     def test_looking_into_a_project_does_not_give_rights_in_it(self):
         self.login_as(self.outsider)
+        # The project can be seen, so the answer says "not yours to change", not "not found".
         response = self.post(
             self.members_url(), {"user_id": self.stranger.pk, "role": "viewer"}
         )
-        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.status_code, 403)
         response = self.post(self.tasks_url(), {"title": "Spec"})
-        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.status_code, 403)
         self.assertFalse(self.project.memberships.filter(user=self.stranger).exists())
         self.assertFalse(Task.objects.exists())
+
+    def test_a_project_that_cannot_be_seen_is_still_not_found_on_a_write(self):
+        self.login_as(self.stranger)
+        self.assertEqual(
+            self.post(self.tasks_url(), {"title": "Spec"}).status_code, 404
+        )
 
     def test_lists_members_with_their_roles(self):
         self.login_as(self.viewer)
@@ -742,6 +842,7 @@ class ProjectApiTests(TestCase):
             self.members_url(), {"user_id": self.stranger.pk, "role": "owner"}
         )
         self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json(), {"detail": "A project has one lead."})
         self.assertFalse(self.project.memberships.filter(user=self.stranger).exists())
 
     def test_only_the_project_lead_adds_a_member(self):
@@ -750,7 +851,7 @@ class ProjectApiTests(TestCase):
             (self.admin, 403),
             (self.member, 403),
             (self.viewer, 403),
-            (self.outsider, 404),
+            (self.outsider, 403),
         ):
             with self.subTest(user=user.username):
                 self.login_as(user)
@@ -794,7 +895,7 @@ class ProjectApiTests(TestCase):
             (self.admin, 403),
             (self.member, 403),
             (self.viewer, 403),
-            (self.outsider, 404),
+            (self.outsider, 403),
             (self.stranger, 404),
         ):
             with self.subTest(user=user.username):
@@ -882,7 +983,7 @@ class ProjectApiTests(TestCase):
         for user, target, expected in (
             (self.owner, self.member, 403),
             (self.member, self.viewer, 403),
-            (self.outsider, self.member, 404),
+            (self.outsider, self.member, 403),
         ):
             with self.subTest(user=user.username):
                 self.login_as(user)
@@ -896,7 +997,7 @@ class ProjectApiTests(TestCase):
             (self.admin, 403),
             (self.member, 403),
             (self.viewer, 403),
-            (self.outsider, 404),
+            (self.outsider, 403),
         ):
             with self.subTest(user=user.username):
                 self.login_as(user)
@@ -969,7 +1070,7 @@ class ProjectApiTests(TestCase):
             (self.admin, 403),
             (self.member, 403),
             (self.viewer, 403),
-            (self.outsider, 404),
+            (self.outsider, 403),
         ):
             with self.subTest(user=user.username):
                 self.login_as(user)
@@ -1044,7 +1145,7 @@ class ProjectApiTests(TestCase):
             (self.admin, theirs, 403),
             (self.member, nobodys, 403),
             (self.viewer, theirs, 403),
-            (self.outsider, theirs, 404),
+            (self.outsider, theirs, 403),
             (self.stranger, theirs, 404),
         ):
             with self.subTest(user=user.username, task=task.title):
@@ -1184,7 +1285,7 @@ class ProjectApiTests(TestCase):
             # The assignee may set the status and nothing else.
             (self.member, 403),
             (self.viewer, 403),
-            (self.outsider, 404),
+            (self.outsider, 403),
             (self.stranger, 404),
         ):
             with self.subTest(user=user.username):
@@ -1259,7 +1360,7 @@ class ProjectApiTests(TestCase):
             (self.admin, 403),
             (self.member, 403),
             (self.viewer, 403),
-            (self.outsider, 404),
+            (self.outsider, 403),
             (self.stranger, 404),
         ):
             with self.subTest(user=user.username):
@@ -1274,3 +1375,88 @@ class ProjectApiTests(TestCase):
         response = self.client.delete(self.task_url(elsewhere))
         self.assertEqual(response.status_code, 404)
         self.assertTrue(Task.objects.filter(pk=elsewhere.pk).exists())
+
+    def test_a_task_field_cannot_be_emptied_with_null(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        self.login_as(self.owner)
+        for field in ("title", "description", "status"):
+            with self.subTest(field=field):
+                response = self.patch_task(task, {field: None})
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(
+                    response.json()["detail"][0]["loc"], ["body", "payload", field]
+                )
+        # The assignee and the due date are the fields that may be emptied.
+        response = self.patch_task(task, {"assignee_id": None})
+        self.assertEqual(response.status_code, 200)
+        task.refresh_from_db()
+        self.assertEqual(
+            (task.title, task.description, task.status, task.assignee_id),
+            ("Spec", "", "todo", None),
+        )
+
+    def test_a_viewer_who_is_given_a_task_cannot_change_its_status(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.viewer
+        )
+        self.login_as(self.viewer)
+        response = self.patch_task(task, {"status": "done"})
+        self.assertEqual(response.status_code, 403)
+        task.refresh_from_db()
+        self.assertEqual(task.status, "todo")
+        # The lead still may.
+        self.login_as(self.owner)
+        response = self.patch_task(task, {"status": "done"})
+        self.assertEqual(response.status_code, 200)
+
+    def test_a_lead_who_is_only_looking_does_not_see_emails(self):
+        self.member.email, self.member.first_name = "carol@example.com", "Carol"
+        self.member.save()
+        Task.objects.create(project=self.project, title="Spec", assignee=self.member)
+        self.login_as(self.outsider)
+        carol = next(
+            member
+            for member in self.client.get(self.members_url()).json()
+            if member["user"]["username"] == "carol"
+        )
+        # The name and the position are there; the email is not.
+        self.assertEqual((carol["user"]["email"], carol["user"]["first_name"]), ("", "Carol"))
+        tasks = self.client.get(self.tasks_url()).json()
+        self.assertEqual(tasks[0]["assignee"]["email"], "")
+        # Somebody in the project sees the emails, as the profile promises.
+        self.login_as(self.viewer)
+        carol = next(
+            member
+            for member in self.client.get(self.members_url()).json()
+            if member["user"]["username"] == "carol"
+        )
+        self.assertEqual(carol["user"]["email"], "carol@example.com")
+        tasks = self.client.get(self.tasks_url()).json()
+        self.assertEqual(tasks[0]["assignee"]["email"], "carol@example.com")
+
+    def test_an_update_with_nothing_in_it_is_refused(self):
+        task = Task.objects.create(project=self.project, title="Spec")
+        self.login_as(self.owner)
+        for change in (
+            lambda: self.patch_project(self.project, {}),
+            lambda: self.patch_member(self.member, {}),
+            lambda: self.patch_task(task, {}),
+        ):
+            with self.subTest():
+                response = change()
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json(), {"detail": "Nothing to change."})
+
+    def test_setting_responsibilities_is_an_activity_too(self):
+        start = datetime(2026, 1, 1, 12, 0, 0, 500000, tzinfo=timezone.utc)
+        Project.objects.filter(pk=self.project.pk).update(updated_at=start)
+        self.login_as(self.owner)
+        response = self.patch_member(self.member, {"responsibilities": "Front end"})
+        self.assertEqual(response.status_code, 200)
+        self.project.refresh_from_db()
+        self.assertGreater(self.project.updated_at, start)
+        self.assertEqual(
+            self.project.memberships.get(user=self.member).responsibilities, "Front end"
+        )

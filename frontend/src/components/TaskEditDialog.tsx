@@ -16,7 +16,7 @@ import * as api from '../api/endpoints'
 import { describeFailure } from '../api/client'
 import type { Membership, Task, TaskStatus } from '../api/types'
 import { messages } from '../messages'
-import { fullName } from '../user'
+import { nameWithUsername } from '../user'
 import { TaskDeleteDialog } from './TaskDeleteDialog'
 
 const statuses: TaskStatus[] = ['todo', 'in_progress', 'done']
@@ -131,7 +131,7 @@ export function TaskEditDialog({
                 <MenuItem value="">{messages.tasks.noAssignee}</MenuItem>
                 {members.map((member) => (
                   <MenuItem key={member.id} value={String(member.user.id)}>
-                    {fullName(member.user)}
+                    {nameWithUsername(member.user)}
                   </MenuItem>
                 ))}
               </TextField>

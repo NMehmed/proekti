@@ -43,14 +43,19 @@ def require_csrf_token(request):
         raise HttpError(403, "CSRF check Failed.")
 
 
-def membership_or_404(request, project_id: int) -> Membership:
-    """The requesting user's membership; 404 keeps projects they can't see invisible."""
-    try:
-        return Membership.objects.select_related("project").get(
-            project_id=project_id, user=request.auth
-        )
-    except Membership.DoesNotExist:
-        raise HttpError(404, "Project not found.") from None
+def acting_membership(request, project_id: int) -> Membership:
+    """The requesting user's membership, for a write. A project they cannot even see
+    stays invisible (404); a lead who may only look into it is told so (403)."""
+    membership = (
+        Membership.objects.select_related("project")
+        .filter(project_id=project_id, user=request.auth)
+        .first()
+    )
+    if membership is not None:
+        return membership
+    if request.auth.is_project_lead and Project.objects.filter(pk=project_id).exists():
+        raise HttpError(403, "Only participants can change a project.")
+    raise HttpError(404, "Project not found.")
 
 
 def project_with_role(
@@ -60,15 +65,24 @@ def project_with_role(
     return {
         **schemas.ProjectOut.model_validate(project).model_dump(),
         "role": role,
-        "lead": {"id": lead.pk, "username": lead.username} if lead else None,
+        # Who leads it, as everybody who sees the project may know them; no email.
+        "lead": {
+            "id": lead.pk,
+            "username": lead.username,
+            "first_name": lead.first_name,
+            "last_name": lead.last_name,
+        }
+        if lead
+        else None,
         "progress": progress,
         "last_activity_at": last_activity,
     }
 
 
 def share_in_percent(done: int, total: int) -> int:
-    """The share of finished work, in whole percent."""
-    return round(100 * done / total) if total else 0
+    """The share of finished work, in whole percent, counted down:
+    a hundred says that everything is done."""
+    return 100 * done // total if total else 0
 
 
 def project_progress(project_ids) -> dict:
@@ -126,6 +140,9 @@ def project_last_activity(project_ids) -> dict:
 
     That is the project's own last save, or else a task being made or changed,
     or else a participant being added.
+
+    Deleting is not seen here, because the row is gone; so every endpoint that
+    deletes something in a project touches the project's own updated_at.
     """
     latest = dict(
         Project.objects.filter(pk__in=project_ids).values_list("pk", "updated_at")
@@ -149,8 +166,13 @@ def project_leads(project_ids) -> dict:
         .order_by("pk")
     ):
         leads.setdefault(membership.project_id, membership.user)
+    in_the_project = Membership.objects.filter(
+        project_id__in=project_ids
+    ).values_list("project_id", "user_id")
     for project in Project.objects.filter(pk__in=project_ids).select_related("created_by"):
-        leads.setdefault(project.pk, project.created_by)
+        # Whoever made a project leads it while they are still in it.
+        if project.created_by and (project.pk, project.created_by_id) in in_the_project:
+            leads.setdefault(project.pk, project.created_by)
     return leads
 
 
@@ -168,7 +190,16 @@ def visible_project(request, project_id: int):
             return Project.objects.get(pk=project_id), None
         except Project.DoesNotExist:
             pass
-    raise HttpError(404, "Project not found.") from None
+    raise HttpError(404, "Project not found.")
+
+
+def without_emails(rows, key):
+    """The same members or tasks with the emails blanked, for a lead who is
+    only looking into a project: they see who people are, not how to reach them."""
+    return [
+        {**row, key: {**row[key], "email": ""} if row.get(key) else None}
+        for row in rows
+    ]
 
 
 def renamed_validation_error(
@@ -233,8 +264,13 @@ def current_user(request):
 def update_current_user(request, payload: schemas.UserUpdateIn):
     """Fills in the profile so that the others in a project see who this is."""
     user = request.auth
-    changes = payload.model_dump()
+    # Only what was sent is changed; nothing here may be emptied with null.
+    changes = payload.model_dump(exclude_unset=True)
+    if not changes:
+        raise HttpError(400, "Nothing to change.")
     for field, value in changes.items():
+        if value is None:
+            raise DjangoValidationError({field: ["This field cannot be null."]})
         setattr(user, field, value)
     user.save(update_fields=list(changes))
     return user
@@ -294,11 +330,13 @@ def get_project(request, project_id: int):
 
 @projects_router.patch("/{project_id}", response=schemas.ProjectWithRoleOut)
 def update_project(request, project_id: int, payload: schemas.ProjectUpdateIn):
-    membership = membership_or_404(request, project_id)
-    if membership.role != Membership.Role.OWNER:
+    membership = acting_membership(request, project_id)
+    if not membership.has_perm(Membership.Permission.EDIT_PROJECT):
         raise HttpError(403, "Only the project lead can change the project.")
     project = membership.project
     changes = payload.model_dump(exclude_none=True)
+    if not changes:
+        raise HttpError(400, "Nothing to change.")
     # A deadline that has already passed may stay, but cannot be chosen anew.
     if (
         "due_date" in changes
@@ -308,11 +346,10 @@ def update_project(request, project_id: int, payload: schemas.ProjectUpdateIn):
         raise DjangoValidationError(
             {"due_date": ["The due date cannot be in the past."]}
         )
-    if changes:
-        for field, value in changes.items():
-            setattr(project, field, value)
-        # Saving counts as activity, so the moment goes into the same update.
-        project.save(update_fields=[*changes, "updated_at"])
+    for field, value in changes.items():
+        setattr(project, field, value)
+    # Saving counts as activity, so the moment goes into the same update.
+    project.save(update_fields=[*changes, "updated_at"])
     return project_with_role(
         project,
         membership.role,
@@ -324,7 +361,7 @@ def update_project(request, project_id: int, payload: schemas.ProjectUpdateIn):
 
 @projects_router.delete("/{project_id}", response={204: None})
 def delete_project(request, project_id: int):
-    membership = membership_or_404(request, project_id)
+    membership = acting_membership(request, project_id)
     if not membership.has_perm(Membership.Permission.DELETE_PROJECT):
         raise HttpError(403, "Only the project lead can delete the project.")
     # Tasks and memberships go with the project; the people stay.
@@ -334,25 +371,28 @@ def delete_project(request, project_id: int):
 
 @projects_router.get("/{project_id}/members", response=list[schemas.MemberDetailsOut])
 def list_members(request, project_id: int):
-    visible_project(request, project_id)
+    _, requester = visible_project(request, project_id)
     counts = member_task_counts(project_id)
-    return [
-        member_details(membership, counts.get(membership.user_id))
-        for membership in (
+    members = [
+        member_details(member, counts.get(member.user_id))
+        for member in (
             Membership.objects.filter(project_id=project_id)
             .select_related("user")
             .order_by("user__username")
         )
     ]
+    # A lead who is not in the project does not get the participants' emails.
+    return members if requester is not None else without_emails(members, "user")
 
 
 @projects_router.post("/{project_id}/members", response={201: schemas.MembershipOut})
 def add_member(request, project_id: int, payload: schemas.MembershipIn):
-    membership = membership_or_404(request, project_id)
-    if membership.role != Membership.Role.OWNER:
+    membership = acting_membership(request, project_id)
+    if not membership.has_perm(Membership.Permission.MANAGE_MEMBERS):
         raise HttpError(403, "Only the project lead can add members.")
-    if not membership.can_manage(payload.role):
-        raise HttpError(403, "You cannot add a member with this role.")
+    # Every project has one lead, so the lead's own role is not handed out.
+    if payload.role == Membership.Role.OWNER:
+        raise HttpError(403, "A project has one lead.")
     if not User.objects.filter(pk=payload.user_id, is_active=True).exists():
         raise HttpError(422, "Unknown user.")
     try:
@@ -367,8 +407,8 @@ def add_member(request, project_id: int, payload: schemas.MembershipIn):
 
 @projects_router.delete("/{project_id}/members/{member_id}", response={204: None})
 def remove_member(request, project_id: int, member_id: int):
-    membership = membership_or_404(request, project_id)
-    if membership.role != Membership.Role.OWNER:
+    membership = acting_membership(request, project_id)
+    if not membership.has_perm(Membership.Permission.MANAGE_MEMBERS):
         raise HttpError(403, "Only the project lead can remove members.")
     try:
         leaving = Membership.objects.get(pk=member_id, project_id=project_id)
@@ -377,10 +417,11 @@ def remove_member(request, project_id: int, member_id: int):
     # Every project has to keep its lead.
     if leaving.role == Membership.Role.OWNER:
         raise HttpError(403, "The project lead cannot be removed.")
-    # Deleting the membership unassigns the tasks this person had in the project.
-    leaving.delete()
-    # A participant leaving is something that happened in the project.
-    Project.objects.filter(pk=project_id).update(updated_at=timezone.now())
+    # Deleting the membership unassigns the tasks this person had in the project,
+    # and a participant leaving is something that happened in the project.
+    with transaction.atomic():
+        leaving.delete()
+        Project.objects.filter(pk=project_id).update(updated_at=timezone.now())
     return 204, None
 
 
@@ -390,7 +431,7 @@ def remove_member(request, project_id: int, member_id: int):
 def update_member(
     request, project_id: int, member_id: int, payload: schemas.MemberUpdateIn
 ):
-    mine = membership_or_404(request, project_id)
+    mine = acting_membership(request, project_id)
     try:
         member = Membership.objects.select_related("user").get(
             pk=member_id, project_id=project_id
@@ -398,32 +439,47 @@ def update_member(
     except Membership.DoesNotExist:
         raise HttpError(404, "Member not found.") from None
     changes = payload.model_dump(exclude_none=True)
+    if not changes:
+        raise HttpError(400, "Nothing to change.")
     # Each field has one author: the status is the participant's own say,
     # the responsibilities are the lead's.
     if "status" in changes and member.pk != mine.pk:
         raise HttpError(403, "Only participants can change their own status.")
-    if "responsibilities" in changes and mine.role != Membership.Role.OWNER:
+    if "responsibilities" in changes and not mine.has_perm(
+        Membership.Permission.MANAGE_MEMBERS
+    ):
         raise HttpError(403, "Only the project lead can set responsibilities.")
-    if changes:
-        for field, value in changes.items():
-            setattr(member, field, value)
+    for field, value in changes.items():
+        setattr(member, field, value)
+    # The lead writing what somebody is responsible for is something that
+    # happened in the project, so both go together.
+    with transaction.atomic():
         member.save(update_fields=list(changes))
+        if "responsibilities" in changes:
+            Project.objects.filter(pk=project_id).update(updated_at=timezone.now())
     return member_details(member, member_task_counts(project_id).get(member.user_id))
 
 
 @projects_router.get("/{project_id}/tasks", response=list[schemas.TaskOut])
 def list_tasks(request, project_id: int):
-    visible_project(request, project_id)
-    return (
+    _, requester = visible_project(request, project_id)
+    tasks = list(
         Task.objects.filter(project_id=project_id)
         .select_related("assignee")
         .order_by("created_at", "pk")
     )
+    if requester is None:
+        # A lead who is not in the project does not get the assignees' emails.
+        tasks = without_emails(
+            [schemas.TaskOut.model_validate(task).model_dump() for task in tasks],
+            "assignee",
+        )
+    return tasks
 
 
 @projects_router.post("/{project_id}/tasks", response={201: schemas.TaskOut})
 def create_task(request, project_id: int, payload: schemas.TaskIn):
-    membership = membership_or_404(request, project_id)
+    membership = acting_membership(request, project_id)
     if not membership.has_perm(Membership.Permission.ADD_TASK):
         raise HttpError(403, "You cannot add tasks to this project.")
     # Task.save() enforces the assignee rule; its error becomes a 422.
@@ -439,44 +495,55 @@ def create_task(request, project_id: int, payload: schemas.TaskIn):
 )
 def update_task(request, project_id: int, task_id: int, payload: schemas.TaskUpdateIn):
     """Changes a task: the lead may change anything, the assignee only its status."""
-    membership = membership_or_404(request, project_id)
+    membership = acting_membership(request, project_id)
     try:
         task = Task.objects.select_related("assignee").get(
             pk=task_id, project_id=project_id
         )
     except Task.DoesNotExist:
         raise HttpError(404, "Task not found.") from None
-    # Only what was sent is changed, so a field may also be emptied.
+    # Only what was sent is changed, so the assignee or the date may be emptied;
+    # the text fields cannot.
     changes = payload.model_dump(exclude_unset=True)
-    is_lead = membership.role == Membership.Role.OWNER
-    # The status is the assignee's say; the rest of the task is the lead's.
-    if set(changes) - {"status"} and not is_lead:
+    if not changes:
+        raise HttpError(400, "Nothing to change.")
+    for field in ("title", "description", "status"):
+        if field in changes and changes[field] is None:
+            raise DjangoValidationError({field: ["This field cannot be null."]})
+    may_edit = membership.has_perm(Membership.Permission.EDIT_TASK)
+    # The rest of the task is the lead's alone.
+    if set(changes) - {"status"} and not may_edit:
         raise HttpError(403, "Only the project lead can edit a task.")
-    if "status" in changes and task.assignee_id != request.auth.pk and not is_lead:
+    # The status is the assignee's say, as far as their role lets them work on tasks.
+    may_set_status = may_edit or (
+        task.assignee_id == request.auth.pk
+        and membership.has_perm(Membership.Permission.CHANGE_TASK)
+    )
+    if "status" in changes and not may_set_status:
         raise HttpError(403, "Only the assignee or the project lead can set a status.")
-    if changes:
-        for field, value in changes.items():
-            setattr(task, field, value)
-        try:
-            # updated_at moves only when it is named here; it makes the change an activity.
-            task.save(update_fields=[*changes, "updated_at"])
-        except DjangoValidationError as exc:
-            raise renamed_validation_error(exc, {"assignee": "assignee_id"}) from None
+    for field, value in changes.items():
+        setattr(task, field, value)
+    try:
+        # updated_at moves only when it is named here; it makes the change an activity.
+        task.save(update_fields=[*changes, "updated_at"])
+    except DjangoValidationError as exc:
+        raise renamed_validation_error(exc, {"assignee": "assignee_id"}) from None
     return task
 
 
 @projects_router.delete("/{project_id}/tasks/{task_id}", response={204: None})
 def delete_task(request, project_id: int, task_id: int):
-    membership = membership_or_404(request, project_id)
-    if membership.role != Membership.Role.OWNER:
+    membership = acting_membership(request, project_id)
+    if not membership.has_perm(Membership.Permission.DELETE_TASK):
         raise HttpError(403, "Only the project lead can delete a task.")
     try:
         task = Task.objects.get(pk=task_id, project_id=project_id)
     except Task.DoesNotExist:
         raise HttpError(404, "Task not found.") from None
-    task.delete()
     # Deleting a task is something that happened in the project.
-    Project.objects.filter(pk=project_id).update(updated_at=timezone.now())
+    with transaction.atomic():
+        task.delete()
+        Project.objects.filter(pk=project_id).update(updated_at=timezone.now())
     return 204, None
 
 

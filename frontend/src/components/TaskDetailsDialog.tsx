@@ -18,7 +18,7 @@ import { describeFailure } from '../api/client'
 import type { Task, TaskStatus } from '../api/types'
 import { formatDate } from '../format'
 import { messages } from '../messages'
-import { fullName } from '../user'
+import { nameWithUsername } from '../user'
 import { StatusChip } from './StatusChip'
 
 const statuses: TaskStatus[] = ['todo', 'in_progress', 'done']
@@ -107,7 +107,7 @@ export function TaskDetailsDialog({
             <Typography color="text.secondary">
               {`${messages.tasks.assignee}: ${
                 task.assignee
-                  ? fullName(task.assignee)
+                  ? nameWithUsername(task.assignee)
                   : messages.tasks.noAssignee
               }`}
             </Typography>
