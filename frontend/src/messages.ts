@@ -17,6 +17,8 @@ export const messages = {
     tooManyAttempts: 'Твърде много грешни опити. Изчакайте няколко минути и опитайте отново.',
     csrfFailed: 'Заявката не бе потвърдена. Презаредете страницата и опитайте отново.',
     unknownError: 'Възникна грешка. Опитайте отново.',
+    // Said wherever a name would be, for somebody whose account is gone.
+    deletedAccount: 'изтрит акаунт',
   },
   auth: {
     login: 'Вход',
@@ -125,6 +127,8 @@ export const messages = {
     noResponsible: 'Без отговорник',
     dueDate: 'Краен срок',
     noDueDate: 'Без краен срок',
+    // Said in passing of an unfinished stage whose date has passed; it is no status.
+    pastDue: 'Срокът е минал',
     status: 'Статус',
     statuses: {
       unfinished: 'Недовършена',
@@ -147,7 +151,6 @@ export const messages = {
     title: 'История',
     empty: 'Все още няма записани действия.',
     older: 'Покажи по-стари',
-    deletedAccount: 'изтрит акаунт',
     verbs: {
       project_created: 'създаде проекта',
       project_edited: 'промени проекта',
@@ -213,10 +216,16 @@ export const messages = {
     returnedChip: 'Върната за корекция',
     approvedOn: 'Одобрена на {moment}',
     returnedOn: 'Върната за корекция на {moment}',
+    // Said while the lead has changed something in the window; deciding closes it.
+    decisionNeedsSaving: 'Запази първо промените по задачата.',
     // The assignee's account of a finished task, which the lead reads.
     report: {
       label: 'Отчет',
       hint: 'Разкажи как свърши задачата. Ръководителят го чете.',
+      // Said instead of the hint while the task waits for the lead or is approved.
+      locked: 'Отчетът не се променя, докато задачата чака проверка или е одобрена.',
+      // Said when the report is not the assignee's own: the task changed hands.
+      author: 'Автор на отчета: {name}',
       none: 'Все още няма отчет.',
       needed: 'Напиши отчет, преди да завършиш задачата.',
     },

@@ -54,6 +54,11 @@ export function TaskDetailsDialog({
   const [submitting, setSubmitting] = useState(false)
   const reviewLine = taskReviewLine(task)
   const unchanged = status === task.status && report === task.report
+  // While the task stands before the lead, waiting or approved, its report stays
+  // as it was; taking the task back into work ends that, here as on the server.
+  const reportLocked =
+    status === 'done' &&
+    (task.review_requested_at !== null || task.review_decision === 'approved')
 
   function showFailure(reason: unknown) {
     const failure = describeFailure(reason)
@@ -165,8 +170,12 @@ export function TaskDetailsDialog({
                 minRows={3}
                 maxRows={10}
                 fullWidth
+                slotProps={{ input: { readOnly: reportLocked } }}
                 error={Boolean(fieldErrors.report)}
-                helperText={fieldErrors.report || messages.tasks.report.hint}
+                helperText={
+                  fieldErrors.report ||
+                  (reportLocked ? messages.tasks.report.locked : messages.tasks.report.hint)
+                }
               />
             ) : (
               <TaskReportView task={task} />
@@ -206,8 +215,11 @@ export function TaskDetailsDialog({
               >
                 {messages.common.save}
               </Button>
-              {/* Only a finished task with its report goes to the lead, and only once. */}
-              {!task.review_requested_at && status === 'done' && (
+              {/* Only a finished task with its report goes to the lead, and only
+                  once; one the lead has approved does not go again. */}
+              {!task.review_requested_at &&
+                task.review_decision !== 'approved' &&
+                status === 'done' && (
                 <Button
                   variant="outlined"
                   color="info"

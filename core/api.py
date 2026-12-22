@@ -172,6 +172,9 @@ def checkpoint_details(checkpoint: Checkpoint, tasks=None) -> dict:
         ],
         "done_tasks": done,
         "progress": share_in_percent(done, len(tasks)),
+        # A fact about the date, not about the status, which is the lead's word alone.
+        "is_past_due": checkpoint.due_date is not None
+        and checkpoint.due_date < date.today(),
     }
 
 
@@ -587,14 +590,18 @@ def list_tasks(request, project_id: int):
     _, requester = visible_project(request, project_id)
     tasks = list(
         Task.objects.filter(project_id=project_id)
-        .select_related("assignee")
+        .select_related("assignee", "report_by")
         .order_by("created_at", "pk")
     )
     if requester is None:
-        # A lead who is not in the project does not get the assignees' emails.
+        # A lead who is not in the project does not get the assignees' emails,
+        # nor those of whoever wrote a report.
         tasks = without_emails(
-            [schemas.TaskOut.model_validate(task).model_dump() for task in tasks],
-            "assignee",
+            without_emails(
+                [schemas.TaskOut.model_validate(task).model_dump() for task in tasks],
+                "assignee",
+            ),
+            "report_by",
         )
     return tasks
 
@@ -622,7 +629,7 @@ def update_task(request, project_id: int, task_id: int, payload: schemas.TaskUpd
     and its report."""
     membership = acting_membership(request, project_id)
     try:
-        task = Task.objects.select_related("assignee").get(
+        task = Task.objects.select_related("assignee", "report_by").get(
             pk=task_id, project_id=project_id
         )
     except Task.DoesNotExist:
@@ -632,7 +639,7 @@ def update_task(request, project_id: int, task_id: int, payload: schemas.TaskUpd
     changes = payload.model_dump(exclude_unset=True)
     if not changes:
         raise HttpError(400, "Nothing to change.")
-    for field in ("title", "description", "status"):
+    for field in ("title", "description", "status", "report"):
         if field in changes and changes[field] is None:
             raise DjangoValidationError({field: ["This field cannot be null."]})
     may_edit = membership.has_perm(Membership.Permission.EDIT_TASK)
@@ -648,6 +655,22 @@ def update_task(request, project_id: int, task_id: int, payload: schemas.TaskUpd
         raise HttpError(403, "Only the assignee writes the report.")
     if "status" in changes and not (may_edit or may_say):
         raise HttpError(403, "Only the assignee or the project lead can set a status.")
+    # While the task stands before the lead, waiting or approved, its report is
+    # what they are looking at, and stays as it was; the task coming back into
+    # work ends that, in this same request or an earlier one.
+    if (
+        "report" in changes
+        and changes["report"] != task.report
+        and changes.get("status", task.status) == Task.Status.DONE
+        and (
+            task.review_requested_at is not None
+            or task.review_decision == Task.Review.APPROVED
+        )
+    ):
+        raise HttpError(
+            409,
+            "The report cannot be changed while the task waits for review or is approved.",
+        )
     # A task the assignee finishes carries its report.
     finished = changes.get("status", task.status) == Task.Status.DONE
     if may_say and not may_edit and finished and not changes.get("report", task.report):
@@ -672,6 +695,10 @@ def update_task(request, project_id: int, task_id: int, payload: schemas.TaskUpd
     if "report" in changes:
         task.report_at = timezone.now() if task.report else None
         saved.append("report_at")
+        if task.report != had_report:
+            # Whoever writes a report is the one it is credited to.
+            task.report_by = request.auth if task.report else None
+            saved.append("report_by")
     try:
         with transaction.atomic():
             # updated_at moves only when it is named here; it makes the change an activity.
@@ -699,7 +726,7 @@ def send_task_for_review(request, project_id: int, task_id: int):
     """The assignee hands a finished task to the lead, who then finds it waiting."""
     membership = acting_membership(request, project_id)
     try:
-        task = Task.objects.select_related("assignee").get(
+        task = Task.objects.select_related("assignee", "report_by").get(
             pk=task_id, project_id=project_id
         )
     except Task.DoesNotExist:
@@ -712,6 +739,9 @@ def send_task_for_review(request, project_id: int, task_id: int):
         raise HttpError(403, "Only the assignee can send a task for review.")
     if task.status != Task.Status.DONE:
         raise HttpError(409, "Finish the task before sending it for review.")
+    if task.review_decision == Task.Review.APPROVED:
+        # The lead has said yes; it comes back to them only after new work on it.
+        raise HttpError(409, "An approved task is not sent for review again.")
     if task.review_requested_at is not None:
         # It is already waiting; the first moment stays.
         return task
@@ -736,7 +766,7 @@ def decide_about_task(
     """The lead's answer to a task that waits: approved, or returned for correction."""
     membership = acting_membership(request, project_id)
     try:
-        task = Task.objects.select_related("assignee").get(
+        task = Task.objects.select_related("assignee", "report_by").get(
             pk=task_id, project_id=project_id
         )
     except Task.DoesNotExist:
@@ -846,6 +876,8 @@ def list_reports(request, project_id: int):
     """The lead's overview of the reports in a project: the tasks that wait for
     their decision, oldest first, and the latest report of every participant."""
     _, requester = visible_project(request, project_id)
+    if not request.auth.is_project_lead:
+        raise HttpError(403, "Only project leads read the reports.")
     waiting = [
         {
             "task_id": task.pk,
@@ -866,14 +898,15 @@ def list_reports(request, project_id: int):
             .order_by("review_requested_at", "pk")
         )
     ]
-    # Who has reported how many tasks, and which report is their latest.
+    # Who has reported how many tasks, and which report is their latest. A report
+    # is credited to whoever wrote it, not to the one who holds the task now.
     latest = {}
     reported = {}
     for task in Task.objects.filter(
-        project_id=project_id, report_at__isnull=False
-    ).order_by("assignee_id", "-report_at", "-pk"):
-        reported[task.assignee_id] = reported.get(task.assignee_id, 0) + 1
-        latest.setdefault(task.assignee_id, task)
+        project_id=project_id, report_at__isnull=False, report_by__isnull=False
+    ).order_by("report_by_id", "-report_at", "-pk"):
+        reported[task.report_by_id] = reported.get(task.report_by_id, 0) + 1
+        latest.setdefault(task.report_by_id, task)
     plates = member_task_counts(project_id)
     participants = []
     # In the order of the members list.
@@ -980,6 +1013,16 @@ def update_checkpoint(
     for field in ("title", "expected_result", "status"):
         if field in changes and changes[field] is None:
             raise DjangoValidationError({field: ["This field cannot be null."]})
+    # A deadline that has passed may stay, but cannot be chosen anew.
+    if (
+        "due_date" in changes
+        and changes["due_date"] is not None
+        and changes["due_date"] != checkpoint.due_date
+        and changes["due_date"] < date.today()
+    ):
+        raise DjangoValidationError(
+            {"due_date": ["The due date cannot be in the past."]}
+        )
     tasks = None
     # How the checkpoint was, for the history: its fields and its linked tasks.
     def state():

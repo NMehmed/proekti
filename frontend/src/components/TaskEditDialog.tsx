@@ -143,61 +143,71 @@ export function TaskEditDialog({
                 )}
               </Stack>
               {/* A task that waits gets the lead's answer right here. */}
-              {task.review_requested_at &&
-                (!returning ? (
-                  <Stack direction="row" spacing={1.5}>
-                    <Button
-                      variant="contained"
-                      color="success"
-                      disabled={deciding}
-                      onClick={() => decide('approved')}
-                    >
-                      {messages.tasks.approve}
-                    </Button>
-                    <Button
-                      variant="outlined"
-                      color="warning"
-                      disabled={deciding}
-                      onClick={() => setReturning(true)}
-                    >
-                      {messages.tasks.returnForCorrection}
-                    </Button>
-                  </Stack>
-                ) : (
-                  <Stack spacing={1.5}>
-                    <TextField
-                      label={messages.tasks.returnLabel}
-                      value={returnNote}
-                      onChange={(event) => setReturnNote(event.target.value)}
-                      multiline
-                      minRows={2}
-                      fullWidth
-                      autoFocus
-                      error={Boolean(fieldErrors.comment)}
-                      helperText={fieldErrors.comment}
-                    />
+              {task.review_requested_at && (
+                <Stack spacing={1.5}>
+                  {!returning ? (
                     <Stack direction="row" spacing={1.5}>
                       <Button
                         variant="contained"
-                        color="warning"
-                        disabled={deciding || !returnNote.trim()}
-                        onClick={() => decide('returned')}
+                        color="success"
+                        disabled={deciding || !unchanged}
+                        onClick={() => decide('approved')}
                       >
-                        {messages.tasks.returnNow}
+                        {messages.tasks.approve}
                       </Button>
                       <Button
-                        color="inherit"
-                        disabled={deciding}
-                        onClick={() => {
-                          setReturning(false)
-                          setReturnNote('')
-                        }}
+                        variant="outlined"
+                        color="warning"
+                        disabled={deciding || !unchanged}
+                        onClick={() => setReturning(true)}
                       >
-                        {messages.common.cancel}
+                        {messages.tasks.returnForCorrection}
                       </Button>
                     </Stack>
-                  </Stack>
-                ))}
+                  ) : (
+                    <Stack spacing={1.5}>
+                      <TextField
+                        label={messages.tasks.returnLabel}
+                        value={returnNote}
+                        onChange={(event) => setReturnNote(event.target.value)}
+                        multiline
+                        minRows={2}
+                        fullWidth
+                        autoFocus
+                        error={Boolean(fieldErrors.comment)}
+                        helperText={fieldErrors.comment}
+                      />
+                      <Stack direction="row" spacing={1.5}>
+                        <Button
+                          variant="contained"
+                          color="warning"
+                          disabled={deciding || !unchanged || !returnNote.trim()}
+                          onClick={() => decide('returned')}
+                        >
+                          {messages.tasks.returnNow}
+                        </Button>
+                        <Button
+                          color="inherit"
+                          disabled={deciding}
+                          onClick={() => {
+                            setReturning(false)
+                            setReturnNote('')
+                          }}
+                        >
+                          {messages.common.cancel}
+                        </Button>
+                      </Stack>
+                    </Stack>
+                  )}
+                  {/* Deciding closes the window, so it waits until the form is
+                      saved and nothing of it would be lost. */}
+                  {!unchanged && (
+                    <Typography color="text.secondary">
+                      {messages.tasks.decisionNeedsSaving}
+                    </Typography>
+                  )}
+                </Stack>
+              )}
               <TextField
                 label={messages.tasks.titleLabel}
                 value={title}

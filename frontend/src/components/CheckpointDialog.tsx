@@ -159,12 +159,15 @@ export function CheckpointDialog({
                 </MenuItem>
               ))}
             </TextField>
+            {/* A date that has passed cannot be chosen anew; one that is there may stay. */}
             <TextField
               type="date"
               label={messages.checkpoints.dueDate}
               value={dueDate}
               onChange={(event) => setDueDate(event.target.value)}
               fullWidth
+              error={Boolean(fieldErrors.due_date)}
+              helperText={fieldErrors.due_date}
               slotProps={{ inputLabel: { shrink: true } }}
             />
             {/* The status is the lead's own word; a passed deadline changes nothing. */}

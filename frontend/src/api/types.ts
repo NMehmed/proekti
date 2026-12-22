@@ -101,6 +101,9 @@ export interface Task {
   report: string
   // When the report was written; null while there is no report.
   report_at: string | null
+  // Who wrote it, so that a report stays theirs when the task changes hands;
+  // null while there is no report.
+  report_by: User | null
 }
 
 // The report a participant wrote most recently, on the task it belongs to.
@@ -166,6 +169,9 @@ export interface Checkpoint {
   done_tasks: number
   // The share of its tasks that are finished, in whole percent.
   progress: number
+  // Whether the deadline has passed; it says nothing about the status, which is
+  // the lead's word alone.
+  is_past_due: boolean
 }
 
 // What the lead says about a checkpoint when making or changing it.
@@ -227,7 +233,8 @@ export interface TaskDecisionInput {
 export interface TaskComment {
   id: number
   task_id: number
-  author: User
+  // Null for an account that has since been deleted.
+  author: User | null
   text: string
   created_at: string
 }

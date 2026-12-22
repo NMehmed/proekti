@@ -338,6 +338,12 @@ class ProjectApiTests(TestCase):
     def login_as(self, user):
         self.client.login(username=user.username, password=PASSWORD)
 
+    def login_as_the_lead(self):
+        """The owner, as a project lead: whoever made a project always is one."""
+        User.objects.filter(pk=self.owner.pk).update(is_project_lead=True)
+        self.owner.refresh_from_db()
+        self.login_as(self.owner)
+
     def post(self, url, payload):
         return self.client.post(url, payload, content_type="application/json")
 
@@ -1067,6 +1073,7 @@ class ProjectApiTests(TestCase):
                 "review_decided_at": None,
                 "report": "",
                 "report_at": None,
+                "report_by": None,
             },
         )
 
@@ -1346,13 +1353,13 @@ class ProjectApiTests(TestCase):
     def comments_url(self, task):
         return self.task_url(task) + "/comments"
 
-    def waiting_task(self, title="Spec"):
+    def waiting_task(self, title="Spec", **fields):
         """A finished task that its assignee has sent to the lead."""
         task = Task.objects.create(
             project=self.project, title=title, assignee=self.member, status="done"
         )
         Task.objects.filter(pk=task.pk).update(
-            review_requested_at=datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
+            review_requested_at=datetime(2026, 1, 1, 12, tzinfo=timezone.utc), **fields
         )
         return task
 
@@ -1724,7 +1731,9 @@ class ProjectApiTests(TestCase):
             project=self.project, title=title, assignee=assignee, **fields
         )
         Task.objects.filter(pk=task.pk).update(
-            report=report, report_at=datetime(2026, 1, day, tzinfo=timezone.utc)
+            report=report,
+            report_by=assignee,
+            report_at=datetime(2026, 1, day, tzinfo=timezone.utc),
         )
         return task
 
@@ -1741,7 +1750,7 @@ class ProjectApiTests(TestCase):
             self.member, "Latest", "Latest report.", 3, status="done"
         )
         Task.objects.create(project=self.project, title="Unreported", assignee=self.admin)
-        self.login_as(self.owner)
+        self.login_as_the_lead()
         response = self.client.get(self.reports_url())
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
@@ -1810,7 +1819,7 @@ class ProjectApiTests(TestCase):
             Task.objects.filter(pk=task.pk).update(
                 review_requested_at=datetime(2026, 1, day, tzinfo=timezone.utc)
             )
-        self.login_as(self.owner)
+        self.login_as_the_lead()
         rows = self.client.get(self.reports_url()).json()["waiting"]
         self.assertEqual([row["title"] for row in rows], ["Second", "First"])
 
@@ -1841,13 +1850,6 @@ class ProjectApiTests(TestCase):
         Task.objects.filter(pk=waiting.pk).update(
             review_requested_at=datetime(2026, 1, 2, tzinfo=timezone.utc)
         )
-        self.login_as(self.viewer)
-        reports = self.client.get(self.reports_url()).json()
-        carol = next(
-            row for row in reports["participants"] if row["user"]["username"] == "carol"
-        )
-        self.assertEqual(carol["user"]["email"], "carol@example.com")
-        self.assertEqual(reports["waiting"][0]["assignee"]["email"], "carol@example.com")
         self.login_as(self.outsider)
         reports = self.client.get(self.reports_url()).json()
         carol = next(
@@ -1855,6 +1857,24 @@ class ProjectApiTests(TestCase):
         )
         self.assertEqual(carol["user"]["email"], "")
         self.assertEqual(reports["waiting"][0]["assignee"]["email"], "")
+        # The project's own lead sees them.
+        self.login_as_the_lead()
+        reports = self.client.get(self.reports_url()).json()
+        carol = next(
+            row for row in reports["participants"] if row["user"]["username"] == "carol"
+        )
+        self.assertEqual(carol["user"]["email"], "carol@example.com")
+        self.assertEqual(reports["waiting"][0]["assignee"]["email"], "carol@example.com")
+
+    def test_only_leads_read_the_reports(self):
+        for user in (self.admin, self.member, self.viewer):
+            with self.subTest(user=user.username):
+                self.login_as(user)
+                response = self.client.get(self.reports_url())
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(
+                    response.json(), {"detail": "Only project leads read the reports."}
+                )
 
     def test_a_stranger_gets_no_reports(self):
         self.login_as(self.stranger)
@@ -1907,6 +1927,7 @@ class ProjectApiTests(TestCase):
                 "review_decided_at": None,
                 "report": "",
                 "report_at": None,
+                "report_by": None,
             },
         )
 
@@ -2041,7 +2062,7 @@ class ProjectApiTests(TestCase):
             project=self.project, title="Spec", assignee=self.member
         )
         self.login_as(self.owner)
-        for field in ("title", "description", "status"):
+        for field in ("title", "description", "status", "report"):
             with self.subTest(field=field):
                 response = self.patch_task(task, {field: None})
                 self.assertEqual(response.status_code, 422)
@@ -2074,7 +2095,13 @@ class ProjectApiTests(TestCase):
     def test_a_lead_who_is_only_looking_does_not_see_emails(self):
         self.member.email, self.member.first_name = "carol@example.com", "Carol"
         self.member.save()
-        Task.objects.create(project=self.project, title="Spec", assignee=self.member)
+        Task.objects.create(
+            project=self.project,
+            title="Spec",
+            assignee=self.member,
+            report="Carol's report.",
+            report_by=self.member,
+        )
         self.login_as(self.outsider)
         carol = next(
             member
@@ -2085,6 +2112,8 @@ class ProjectApiTests(TestCase):
         self.assertEqual((carol["user"]["email"], carol["user"]["first_name"]), ("", "Carol"))
         tasks = self.client.get(self.tasks_url()).json()
         self.assertEqual(tasks[0]["assignee"]["email"], "")
+        # Neither is the email of a report's writer.
+        self.assertEqual(tasks[0]["report_by"]["email"], "")
         # Somebody in the project sees the emails, as the profile promises.
         self.login_as(self.viewer)
         carol = next(
@@ -2095,6 +2124,7 @@ class ProjectApiTests(TestCase):
         self.assertEqual(carol["user"]["email"], "carol@example.com")
         tasks = self.client.get(self.tasks_url()).json()
         self.assertEqual(tasks[0]["assignee"]["email"], "carol@example.com")
+        self.assertEqual(tasks[0]["report_by"]["email"], "carol@example.com")
 
     def test_an_update_with_nothing_in_it_is_refused(self):
         task = Task.objects.create(project=self.project, title="Spec")
@@ -2144,7 +2174,7 @@ class ProjectApiTests(TestCase):
                 "title": "Planning",
                 "expected_result": "An agreed plan",
                 "responsible_id": self.admin.pk,
-                "due_date": "2026-12-31",
+                "due_date": DUE.isoformat(),
                 "task_ids": [spec.pk, build.pk],
             },
         )
@@ -2158,7 +2188,7 @@ class ProjectApiTests(TestCase):
                 "title": "Planning",
                 "expected_result": "An agreed plan",
                 "responsible": user_json(self.admin),
-                "due_date": "2026-12-31",
+                "due_date": DUE.isoformat(),
                 # It starts unfinished, whoever makes it and whatever its deadline.
                 "status": "unfinished",
                 "tasks": [
@@ -2167,6 +2197,8 @@ class ProjectApiTests(TestCase):
                 ],
                 "done_tasks": 1,
                 "progress": 50,
+                # Its deadline lies ahead, so nothing is past due.
+                "is_past_due": False,
             },
         )
 
@@ -2184,18 +2216,24 @@ class ProjectApiTests(TestCase):
                 data["tasks"],
                 data["done_tasks"],
                 data["progress"],
+                data["is_past_due"],
             ),
-            ("", None, None, "unfinished", [], 0, 0),
+            # Without a deadline nothing can be past due.
+            ("", None, None, "unfinished", [], 0, 0, False),
         )
 
     def test_a_passed_deadline_does_not_make_a_checkpoint_overdue(self):
         # The deadline went by a week ago, and the lead has said nothing yet.
-        last_week = (date.today() - timedelta(days=7)).isoformat()
+        checkpoint = Checkpoint.objects.create(
+            project=self.project,
+            title="Planning",
+            due_date=date.today() - timedelta(days=7),
+        )
         self.login_as(self.owner)
-        self.post(self.checkpoints_url(), {"title": "Planning", "due_date": last_week})
-        self.assertEqual(Checkpoint.objects.get(title="Planning").status, "unfinished")
+        row = self.client.get(self.checkpoints_url()).json()[0]
+        # That the deadline has passed is a fact said next to the status, not a status.
+        self.assertEqual((row["status"], row["is_past_due"]), ("unfinished", True))
         # Overdue is the lead's own word, and so is finished.
-        checkpoint = Checkpoint.objects.get(title="Planning")
         self.assertEqual(
             self.patch_checkpoint(checkpoint, {"status": "overdue"}).json()["status"],
             "overdue",
@@ -2203,6 +2241,43 @@ class ProjectApiTests(TestCase):
         self.assertEqual(
             self.patch_checkpoint(checkpoint, {"status": "finished"}).json()["status"],
             "finished",
+        )
+
+    def test_rejects_a_checkpoint_deadline_in_the_past(self):
+        yesterday = (date.today() - timedelta(days=1)).isoformat()
+        self.login_as(self.owner)
+        response = self.post(
+            self.checkpoints_url(), {"title": "Planning", "due_date": yesterday}
+        )
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"][0]["loc"], ["body", "payload", "due_date"]
+        )
+        self.assertFalse(Checkpoint.objects.exists())
+        # A deadline that has passed may stay, but cannot be chosen anew.
+        checkpoint = Checkpoint.objects.create(
+            project=self.project, title="Planning", due_date=DUE
+        )
+        Checkpoint.objects.filter(pk=checkpoint.pk).update(
+            due_date=date.today() - timedelta(days=1)
+        )
+        self.assertEqual(
+            self.patch_checkpoint(checkpoint, {"title": "Design"}).status_code, 200
+        )
+        self.assertEqual(
+            self.patch_checkpoint(checkpoint, {"due_date": yesterday}).status_code, 200
+        )
+        response = self.patch_checkpoint(
+            checkpoint,
+            {"due_date": (date.today() - timedelta(days=2)).isoformat()},
+        )
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"][0]["loc"], ["body", "payload", "due_date"]
+        )
+        # It may still be taken away altogether.
+        self.assertEqual(
+            self.patch_checkpoint(checkpoint, {"due_date": None}).status_code, 200
         )
 
     def test_only_the_lead_adds_checkpoints(self):
@@ -2739,3 +2814,104 @@ class ProjectApiTests(TestCase):
         self.login_as(self.stranger)
         self.assertEqual(self.client.get(self.history_url()).status_code, 404)
         self.assertEqual(Client().get(self.history_url()).status_code, 401)
+
+    def test_an_approved_task_is_not_sent_for_review_again(self):
+        task = self.waiting_task(report="Please look.", report_by=self.member)
+        self.login_as(self.owner)
+        self.post(self.decision_url(task), {"decision": "approved"})
+        self.login_as(self.member)
+        response = self.client.post(self.review_url(task))
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(
+            response.json(), {"detail": "An approved task is not sent for review again."}
+        )
+        task.refresh_from_db()
+        self.assertIsNone(task.review_requested_at)
+        # Worked on again, the approval goes, and the task may be sent once it is finished.
+        self.patch_task(task, {"status": "in_progress"})
+        self.patch_task(task, {"status": "done"})
+        self.assertEqual(self.client.post(self.review_url(task)).status_code, 200)
+
+    def test_a_report_stays_while_the_task_waits_or_is_approved(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member, status="done"
+        )
+        self.login_as(self.member)
+        self.patch_task(task, {"report": "Written."})
+        self.client.post(self.review_url(task))
+        response = self.patch_task(task, {"report": "Something else entirely."})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(
+            response.json(),
+            {
+                "detail": "The report cannot be changed while the task waits for review or is approved."
+            },
+        )
+        self.login_as(self.owner)
+        self.post(self.decision_url(task), {"decision": "approved"})
+        self.login_as(self.member)
+        self.assertEqual(
+            self.patch_task(task, {"report": "Something else."}).status_code, 409
+        )
+        # Sending the report as it already is changes nothing, and is not refused.
+        self.assertEqual(self.patch_task(task, {"report": "Written."}).status_code, 200)
+        task.refresh_from_db()
+        self.assertEqual(task.report, "Written.")
+        # Taken back into work, the report is the assignee's again.
+        response = self.patch_task(task, {"status": "in_progress", "report": "Changed."})
+        self.assertEqual(response.status_code, 200)
+
+    def test_a_report_is_credited_to_who_wrote_it(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        self.login_as(self.member)
+        response = self.patch_task(task, {"report": "Carol wrote this."})
+        self.assertEqual(response.json()["report_by"], user_json(self.member))
+        # The lead hands the task to somebody else: the report stays Carol's.
+        self.login_as_the_lead()
+        response = self.patch_task(task, {"assignee_id": self.admin.pk})
+        self.assertEqual(response.json()["report_by"], user_json(self.member))
+        reports = self.client.get(self.reports_url()).json()
+        people = {row["user"]["username"]: row for row in reports["participants"]}
+        self.assertEqual(
+            (
+                people["carol"]["reported_tasks"],
+                people["carol"]["latest_report"]["report"],
+            ),
+            (1, "Carol wrote this."),
+        )
+        self.assertEqual(
+            (people["bob"]["reported_tasks"], people["bob"]["latest_report"]), (0, None)
+        )
+        # The new assignee writes their own report, and it becomes theirs.
+        self.login_as(self.admin)
+        self.patch_task(task, {"report": "Bob wrote this."})
+        self.login_as_the_lead()
+        people = {
+            row["user"]["username"]: row
+            for row in self.client.get(self.reports_url()).json()["participants"]
+        }
+        self.assertEqual(
+            (people["carol"]["reported_tasks"], people["carol"]["latest_report"]),
+            (0, None),
+        )
+        self.assertEqual(
+            people["bob"]["latest_report"]["report"], "Bob wrote this."
+        )
+        # An emptied report has no author.
+        self.login_as(self.admin)
+        response = self.patch_task(task, {"report": ""})
+        self.assertIsNone(response.json()["report_by"])
+
+    def test_a_comment_of_a_deleted_account_says_what_it_said(self):
+        task = Task.objects.create(project=self.project, title="Spec")
+        self.login_as(self.member)
+        self.post(self.comments_url(task), {"text": "A note"})
+        self.member.delete()
+        self.login_as(self.owner)
+        comments = self.client.get(self.comments_url(task)).json()
+        self.assertEqual(
+            [(comment["author"], comment["text"]) for comment in comments],
+            [(None, "A note")],
+        )

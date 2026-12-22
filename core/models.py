@@ -198,6 +198,15 @@ class Task(models.Model):
     report = models.TextField(blank=True)
     # When the report was written; None while there is no report.
     report_at = models.DateTimeField(null=True, blank=True)
+    # Who wrote it, so that a report stays theirs when the task changes hands;
+    # None while there is no report, and once that account is gone.
+    report_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="written_reports",
+    )
 
     class Meta:
         constraints = [
@@ -232,7 +241,10 @@ class Task(models.Model):
 
     def _drop_review_marks_that_no_longer_hold(self):
         """A task waits for a review and keeps an approval only while it is done,
-        and keeps a return only until it is done again. Says what it dropped."""
+        and keeps a return only until it is done again. Says what it dropped.
+
+        Only save() comes through here: a queryset's update() does not, so whoever
+        changes a status that way drops the marks themself."""
         if self.status != self.Status.DONE:
             dropped = []
             if self.review_requested_at is not None:
@@ -270,9 +282,12 @@ class TaskComment(models.Model):
     """Something somebody says about a task; the note of a return is one too."""
 
     task = models.ForeignKey(Task, on_delete=models.CASCADE, related_name="comments")
+    # Who said it; a deleted account leaves the comment, without an author.
     author = models.ForeignKey(
         settings.AUTH_USER_MODEL,
-        on_delete=models.CASCADE,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         related_name="task_comments",
     )
     text = models.TextField()
@@ -283,7 +298,7 @@ class TaskComment(models.Model):
         ordering = ["created_at", "pk"]
 
     def __str__(self):
-        return f"{self.author} on {self.task}"
+        return f"{self.author or 'a deleted account'} on {self.task}"
 
 
 class Checkpoint(models.Model):

@@ -199,8 +199,9 @@ class TaskUpdateIn(Schema):
     assignee_id: int | None = None
     status: Task.Status | None = None
     due_date: date | None = None
-    # The assignee's account of how the task was done.
-    report: str = Field(default="", max_length=5000)
+    # The assignee's account of how the task was done; null is refused, as with
+    # the other texts, and an empty one empties the field.
+    report: str | None = Field(default=None, max_length=5000)
 
     @field_validator("report", mode="before")
     @classmethod
@@ -225,6 +226,9 @@ class TaskOut(Schema):
     review_decided_at: datetime | None
     report: str
     report_at: datetime | None
+    # Who wrote it, so that a report stays theirs when the task changes hands;
+    # None while there is no report.
+    report_by: UserOut | None
 
 
 class LatestReportOut(Schema):
@@ -295,7 +299,8 @@ class TaskCommentIn(Schema):
 class TaskCommentOut(Schema):
     id: int
     task_id: int
-    author: UserOut
+    # Null for an account that has since been deleted.
+    author: UserOut | None
     text: str
     created_at: datetime
 
@@ -315,6 +320,14 @@ class CheckpointIn(Schema):
     def cut_space(cls, value):
         # A name of spaces is no name.
         return value.strip() if isinstance(value, str) else value
+
+    @field_validator("due_date")
+    @classmethod
+    def check_due_date(cls, value: date | None) -> date | None:
+        # A new checkpoint cannot already be past its deadline, like a new project.
+        if value is not None and value < date.today():
+            raise ValueError("The due date cannot be in the past.")
+        return value
 
 
 class CheckpointUpdateIn(Schema):
@@ -358,6 +371,9 @@ class CheckpointOut(Schema):
     done_tasks: int
     # The share of its tasks that are finished, in whole percent.
     progress: int
+    # Whether the deadline has passed; it says nothing about the status, which
+    # is the lead's word alone.
+    is_past_due: bool
 
 
 class ActionChangeOut(Schema):

@@ -62,7 +62,8 @@ function CheckpointRow({
   onDelete: (checkpoint: Checkpoint) => void
   onOpenTask: (taskId: number) => void
 }) {
-  // The date is shown as it is: a passed one says nothing by itself.
+  // The date is shown as it is: a passed one says nothing by itself, except in
+  // passing for a stage that is not finished. It is no status; that is the lead's word.
   const facts = [
     `${messages.checkpoints.responsible}: ${
       checkpoint.responsible
@@ -74,6 +75,9 @@ function CheckpointRow({
         ? formatDate(checkpoint.due_date)
         : messages.checkpoints.noDueDate
     }`,
+    ...(checkpoint.is_past_due && checkpoint.status === 'unfinished'
+      ? [messages.checkpoints.pastDue]
+      : []),
   ].join(' · ')
   return (
     <ListItem disableGutters sx={{ display: 'block', px: 2, py: 1.5 }}>

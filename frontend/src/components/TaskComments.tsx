@@ -69,16 +69,22 @@ export function TaskComments({
       )}
       {comments && comments.length > 0 && (
         <List disablePadding>
-          {comments.map((comment) => (
-            <ListItemText
-              key={comment.id}
-              primary={comment.text}
-              secondary={`${nameWithUsername(comment.author)} · ${formatMoment(comment.created_at)}`}
-              // A comment keeps the line breaks it was written with.
-              slotProps={{ primary: { sx: { whiteSpace: 'pre-wrap' } } }}
-              sx={{ mb: 1.5 }}
-            />
-          ))}
+          {comments.map((comment) => {
+            // A comment stays after its author's account is gone, and then says so.
+            const author = comment.author
+              ? nameWithUsername(comment.author)
+              : messages.common.deletedAccount
+            return (
+              <ListItemText
+                key={comment.id}
+                primary={comment.text}
+                secondary={`${author} · ${formatMoment(comment.created_at)}`}
+                // A comment keeps the line breaks it was written with.
+                slotProps={{ primary: { sx: { whiteSpace: 'pre-wrap' } } }}
+                sx={{ mb: 1.5 }}
+              />
+            )
+          })}
         </List>
       )}
       {canComment && (

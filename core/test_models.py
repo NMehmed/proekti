@@ -189,6 +189,14 @@ class TaskAssignmentTests(TestCase):
         task.delete()
         self.assertEqual(TaskComment.objects.count(), 0)
 
+    def test_deleting_the_author_keeps_their_comment(self):
+        task = Task.objects.create(project=self.project, title="Spec")
+        TaskComment.objects.create(task=task, author=self.member, text="A note")
+        self.member.delete()
+        comment = TaskComment.objects.get()
+        self.assertIsNone(comment.author)
+        self.assertEqual(comment.text, "A note")
+
     def test_a_new_task_starts_without_a_report(self):
         task = Task.objects.create(
             project=self.project, title="Spec", assignee=self.member

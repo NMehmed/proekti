@@ -139,20 +139,25 @@ export function ProjectPage() {
         api.getProject(id),
         api.listMembers(id),
         api.listTasks(id),
-        api.listReports(id),
         api.listCheckpoints(id),
         api.listHistory(id),
       ]),
     [id],
   )
   const { data, error, reload } = useLoad(loadProject, String(id))
+  // The overview of the reports is asked for only by a project lead, since the
+  // server refuses it to everybody else.
+  const loadReports = useCallback(() => api.listReports(id), [id])
+  const { data: reports, error: reportsError, reload: reloadReports } = useLoad(
+    loadReports,
+    user?.is_project_lead ? String(id) : null,
+  )
 
   const project = data?.[0]
   const members = data?.[1]
   const tasks = data?.[2]
-  const reports = data?.[3]
-  const checkpoints = data?.[4]
-  const actions = data?.[5]
+  const checkpoints = data?.[3]
+  const actions = data?.[4]
   // Only the project's own lead changes or deletes it and hands out its tasks.
   // A lead who is not in the project may look, but not act: the role is null then.
   const ownsProject = project?.role === 'owner'
@@ -170,6 +175,12 @@ export function ProjectPage() {
     if (taskFilter === 'review') return task.review_requested_at !== null
     return true
   })
+
+  // Called after anything changed: it may show in the overview of the reports too.
+  function reloadAll() {
+    reload()
+    reloadReports()
+  }
 
   async function changeStatus(status: ProjectStatus) {
     setSavingStatus(true)
@@ -520,6 +531,18 @@ export function ProjectPage() {
       )}
 
       {/* The overview of the reports is for leads: the project's own and one looking in. */}
+      {user?.is_project_lead && reportsError && (
+        <Alert
+          severity="error"
+          action={
+            <Button color="inherit" size="small" onClick={reloadReports}>
+              {messages.common.retry}
+            </Button>
+          }
+        >
+          {reportsError}
+        </Alert>
+      )}
       {project && tasks && reports && user?.is_project_lead && (
         <ProjectReports reports={reports} onOpenTask={openTask} />
       )}
@@ -532,13 +555,13 @@ export function ProjectPage() {
         projectId={id}
         members={members ?? []}
         onClose={() => setAddingMember(false)}
-        onAdded={reload}
+        onAdded={reloadAll}
       />
       {removing && (
         <MemberRemoveDialog
           member={removing}
           onClose={() => setRemoving(null)}
-          onRemoved={reload}
+          onRemoved={reloadAll}
         />
       )}
       {viewing && (
@@ -546,7 +569,7 @@ export function ProjectPage() {
           member={viewing}
           tasks={tasks ?? []}
           onClose={() => setViewing(null)}
-          onSaved={reload}
+          onSaved={reloadAll}
         />
       )}
       <TaskCreateDialog
@@ -554,7 +577,7 @@ export function ProjectPage() {
         projectId={id}
         members={members ?? []}
         onClose={() => setCreatingTask(false)}
-        onCreated={reload}
+        onCreated={reloadAll}
       />
       {viewingTask &&
         // The lead corrects everything and may delete; the others only read
@@ -564,8 +587,8 @@ export function ProjectPage() {
             task={viewingTask}
             members={members ?? []}
             onClose={() => setViewingTask(null)}
-            onSaved={reload}
-            onDeleted={reload}
+            onSaved={reloadAll}
+            onDeleted={reloadAll}
           />
         ) : (
           <TaskDetailsDialog
@@ -578,7 +601,7 @@ export function ProjectPage() {
             // Whoever is in the project and does not only watch may comment.
             canComment={project?.role !== null && project?.role !== 'viewer'}
             onClose={() => setViewingTask(null)}
-            onSaved={reload}
+            onSaved={reloadAll}
           />
         ))}
       {(creatingCheckpoint || editingCheckpoint) && (
@@ -591,7 +614,7 @@ export function ProjectPage() {
             setCreatingCheckpoint(false)
             setEditingCheckpoint(null)
           }}
-          onSaved={reload}
+          onSaved={reloadAll}
         />
       )}
       {deletingCheckpoint && (
@@ -608,7 +631,7 @@ export function ProjectPage() {
         <ProjectEditDialog
           project={project}
           onClose={() => setEditing(false)}
-          onSaved={reload}
+          onSaved={reloadAll}
         />
       )}
       {deleting && project && (

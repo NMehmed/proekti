@@ -54,7 +54,7 @@ export function ProjectHistory({ actions }: { actions: Action[] }) {
                         {`${formatMoment(action.created_at)} · ${
                           action.actor
                             ? nameWithUsername(action.actor)
-                            : messages.history.deletedAccount
+                            : messages.common.deletedAccount
                         }`}
                       </Typography>
                       <Typography variant="body2">{what}</Typography>

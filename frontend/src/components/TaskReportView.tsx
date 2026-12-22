@@ -1,9 +1,13 @@
 import { Stack, Typography } from '@mui/material'
 import type { Task } from '../api/types'
-import { messages } from '../messages'
+import { fill, messages } from '../messages'
+import { nameWithUsername } from '../user'
 
 // The assignee's account of how the task was done, for everybody else to read.
 export function TaskReportView({ task }: { task: Task }) {
+  const { report_by: author, assignee } = task
+  // A report stays with the one who wrote it when the task changes hands.
+  const otherAuthor = task.report && author && author.id !== assignee?.id
   return (
     <Stack spacing={0.5}>
       <Typography sx={{ fontWeight: 'medium' }}>
@@ -15,6 +19,13 @@ export function TaskReportView({ task }: { task: Task }) {
       ) : (
         <Typography color="text.secondary">
           {messages.tasks.report.none}
+        </Typography>
+      )}
+      {otherAuthor && (
+        <Typography variant="body2" color="text.secondary">
+          {fill(messages.tasks.report.author, {
+            name: nameWithUsername(author),
+          })}
         </Typography>
       )}
     </Stack>
