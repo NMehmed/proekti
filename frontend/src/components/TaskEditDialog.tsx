@@ -7,17 +7,22 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  Divider,
   MenuItem,
   Stack,
   TextField,
+  Typography,
 } from '@mui/material'
 import Delete from '@mui/icons-material/Delete'
 import * as api from '../api/endpoints'
 import { describeFailure } from '../api/client'
 import type { Membership, Task, TaskStatus } from '../api/types'
 import { messages } from '../messages'
+import { taskReviewLine } from '../taskReview'
 import { nameWithUsername } from '../user'
+import { TaskComments } from './TaskComments'
 import { TaskDeleteDialog } from './TaskDeleteDialog'
+import { TaskReviewChip } from './TaskReviewChip'
 
 const statuses: TaskStatus[] = ['todo', 'in_progress', 'done']
 
@@ -53,6 +58,11 @@ export function TaskEditDialog({
   const [message, setMessage] = useState('')
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [submitting, setSubmitting] = useState(false)
+  // True while the lead is asked what has to be corrected.
+  const [returning, setReturning] = useState(false)
+  const [returnNote, setReturnNote] = useState('')
+  const [deciding, setDeciding] = useState(false)
+  const reviewLine = taskReviewLine(task)
 
   const assignee = assigneeId === '' ? null : Number(assigneeId)
   const due = dueDate || null
@@ -62,6 +72,13 @@ export function TaskEditDialog({
     assignee === (task.assignee?.id ?? null) &&
     status === task.status &&
     due === task.due_date
+
+  function showFailure(reason: unknown) {
+    const failure = describeFailure(reason)
+    setMessage(failure.message)
+    setFieldErrors(failure.fieldErrors)
+    setSubmitting(false)
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -79,10 +96,27 @@ export function TaskEditDialog({
       onSaved()
       onClose()
     } catch (reason) {
-      const failure = describeFailure(reason)
-      setMessage(failure.message)
-      setFieldErrors(failure.fieldErrors)
-      setSubmitting(false)
+      showFailure(reason)
+    }
+  }
+
+  // The lead's answer to a task that waits; the window closes once it is given.
+  async function decide(decision: 'approved' | 'returned') {
+    setDeciding(true)
+    setMessage('')
+    setFieldErrors({})
+    try {
+      await api.decideTaskReview(
+        task.project_id,
+        task.id,
+        decision === 'returned' ? { decision, comment: returnNote } : { decision },
+      )
+      onSaved()
+      onClose()
+    } catch (reason) {
+      showFailure(reason)
+    } finally {
+      setDeciding(false)
     }
   }
 
@@ -101,6 +135,68 @@ export function TaskEditDialog({
           <DialogContent>
             <Stack spacing={2.5}>
               {message && <Alert severity="error">{message}</Alert>}
+              <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                <TaskReviewChip task={task} />
+                {reviewLine && (
+                  <Typography color="text.secondary">{reviewLine}</Typography>
+                )}
+              </Stack>
+              {/* A task that waits gets the lead's answer right here. */}
+              {task.review_requested_at &&
+                (!returning ? (
+                  <Stack direction="row" spacing={1.5}>
+                    <Button
+                      variant="contained"
+                      color="success"
+                      disabled={deciding}
+                      onClick={() => decide('approved')}
+                    >
+                      {messages.tasks.approve}
+                    </Button>
+                    <Button
+                      variant="outlined"
+                      color="warning"
+                      disabled={deciding}
+                      onClick={() => setReturning(true)}
+                    >
+                      {messages.tasks.returnForCorrection}
+                    </Button>
+                  </Stack>
+                ) : (
+                  <Stack spacing={1.5}>
+                    <TextField
+                      label={messages.tasks.returnLabel}
+                      value={returnNote}
+                      onChange={(event) => setReturnNote(event.target.value)}
+                      multiline
+                      minRows={2}
+                      fullWidth
+                      autoFocus
+                      error={Boolean(fieldErrors.comment)}
+                      helperText={fieldErrors.comment}
+                    />
+                    <Stack direction="row" spacing={1.5}>
+                      <Button
+                        variant="contained"
+                        color="warning"
+                        disabled={deciding || !returnNote.trim()}
+                        onClick={() => decide('returned')}
+                      >
+                        {messages.tasks.returnNow}
+                      </Button>
+                      <Button
+                        color="inherit"
+                        disabled={deciding}
+                        onClick={() => {
+                          setReturning(false)
+                          setReturnNote('')
+                        }}
+                      >
+                        {messages.common.cancel}
+                      </Button>
+                    </Stack>
+                  </Stack>
+                ))}
               <TextField
                 label={messages.tasks.titleLabel}
                 value={title}
@@ -155,6 +251,13 @@ export function TaskEditDialog({
                 onChange={(event) => setDueDate(event.target.value)}
                 fullWidth
                 slotProps={{ inputLabel: { shrink: true } }}
+              />
+              <Divider />
+              <TaskComments
+                projectId={task.project_id}
+                taskId={task.id}
+                canComment
+                onAdded={onSaved}
               />
             </Stack>
           </DialogContent>

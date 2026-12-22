@@ -121,8 +121,28 @@ export const messages = {
     filters: {
       all: 'Всички',
       mine: 'Мои',
+      review: 'За проверка',
     },
     noneMine: 'Няма задачи, възложени на теб.',
+    noneForReview: 'Няма задачи за проверка.',
+    // What the assignee says with a finished task, and what the lead then sees.
+    sendForReview: 'Изпрати за проверка',
+    sentForReviewOn: 'Изпратена за проверка на {moment}',
+    // What the lead decides about a sent task, and what anybody says about a task.
+    approve: 'Одобри',
+    returnForCorrection: 'Върни за корекция',
+    returnLabel: 'Какво да се коригира',
+    returnNow: 'Върни',
+    approvedChip: 'Одобрена',
+    returnedChip: 'Върната за корекция',
+    approvedOn: 'Одобрена на {moment}',
+    returnedOn: 'Върната за корекция на {moment}',
+    comments: {
+      title: 'Коментари',
+      none: 'Няма коментари.',
+      label: 'Коментар',
+      add: 'Добави коментар',
+    },
     edit: 'Редактирай задача',
     delete: 'Изтрий задача',
     deleteTitle: 'Да се изтрие ли задачата?',

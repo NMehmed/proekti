@@ -18,8 +18,11 @@ import { describeFailure } from '../api/client'
 import type { Task, TaskStatus } from '../api/types'
 import { formatDate } from '../format'
 import { messages } from '../messages'
+import { taskReviewLine } from '../taskReview'
 import { nameWithUsername } from '../user'
 import { StatusChip } from './StatusChip'
+import { TaskComments } from './TaskComments'
+import { TaskReviewChip } from './TaskReviewChip'
 
 const statuses: TaskStatus[] = ['todo', 'in_progress', 'done']
 
@@ -27,6 +30,8 @@ interface TaskDetailsDialogProps {
   task: Task
   // Whether this user may say how far the task is: its assignee or the lead.
   canSetStatus: boolean
+  // Whether this user may write a comment about the task.
+  canComment: boolean
   onClose: () => void
   onSaved: () => void
 }
@@ -35,6 +40,7 @@ interface TaskDetailsDialogProps {
 export function TaskDetailsDialog({
   task,
   canSetStatus,
+  canComment,
   onClose,
   onSaved,
 }: TaskDetailsDialogProps) {
@@ -42,6 +48,14 @@ export function TaskDetailsDialog({
   const [message, setMessage] = useState('')
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [submitting, setSubmitting] = useState(false)
+  const reviewLine = taskReviewLine(task)
+
+  function showFailure(reason: unknown) {
+    const failure = describeFailure(reason)
+    setMessage(failure.message)
+    setFieldErrors(failure.fieldErrors)
+    setSubmitting(false)
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -53,10 +67,24 @@ export function TaskDetailsDialog({
       onSaved()
       onClose()
     } catch (reason) {
-      const failure = describeFailure(reason)
-      setMessage(failure.message)
-      setFieldErrors(failure.fieldErrors)
-      setSubmitting(false)
+      showFailure(reason)
+    }
+  }
+
+  // A status chosen but not saved yet goes to the lead together with the sending.
+  async function handleSendForReview() {
+    setSubmitting(true)
+    setMessage('')
+    setFieldErrors({})
+    try {
+      if (status !== task.status) {
+        await api.updateTask(task.project_id, task.id, { status })
+      }
+      await api.sendTaskForReview(task.project_id, task.id)
+      onSaved()
+      onClose()
+    } catch (reason) {
+      showFailure(reason)
     }
   }
 
@@ -73,6 +101,7 @@ export function TaskDetailsDialog({
                 {task.title}
               </Typography>
               {!canSetStatus && <StatusChip status={task.status} />}
+              <TaskReviewChip task={task} />
             </Stack>
             {/* The description keeps the line breaks it was written with. */}
             {task.description ? (
@@ -104,6 +133,7 @@ export function TaskDetailsDialog({
                 ))}
               </TextField>
             )}
+            {reviewLine && <Typography color="text.secondary">{reviewLine}</Typography>}
             <Typography color="text.secondary">
               {`${messages.tasks.assignee}: ${
                 task.assignee
@@ -116,6 +146,13 @@ export function TaskDetailsDialog({
                 {`${messages.tasks.dueDate}: ${formatDate(task.due_date)}`}
               </Typography>
             )}
+            <Divider />
+            <TaskComments
+              projectId={task.project_id}
+              taskId={task.id}
+              canComment={canComment}
+              onAdded={onSaved}
+            />
           </Stack>
         </DialogContent>
         <DialogActions>
@@ -131,6 +168,17 @@ export function TaskDetailsDialog({
               >
                 {messages.common.save}
               </Button>
+              {/* Only a finished task goes to the lead, and only once. */}
+              {!task.review_requested_at && status === 'done' && (
+                <Button
+                  variant="outlined"
+                  color="info"
+                  disabled={submitting}
+                  onClick={handleSendForReview}
+                >
+                  {messages.tasks.sendForReview}
+                </Button>
+              )}
             </>
           ) : (
             <Button onClick={onClose} variant="contained" autoFocus>

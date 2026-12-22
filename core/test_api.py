@@ -6,7 +6,7 @@ from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.test import Client, TestCase
 
-from .models import Membership, Project, Task
+from .models import Membership, Project, Task, TaskComment
 
 User = get_user_model()
 
@@ -1062,6 +1062,9 @@ class ProjectApiTests(TestCase):
                 "status": "in_progress",
                 "due_date": "2026-12-31",
                 "assignee": user_json(self.viewer),
+                "review_requested_at": None,
+                "review_decision": "",
+                "review_decided_at": None,
             },
         )
 
@@ -1208,6 +1211,393 @@ class ProjectApiTests(TestCase):
         )
         self.assertEqual(carol["last_activity_at"], api_timestamp(task.updated_at))
 
+    def review_url(self, task):
+        return self.task_url(task) + "/review"
+
+    def test_the_assignee_sends_a_finished_task_for_review(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member, status="done"
+        )
+        self.login_as(self.member)
+        response = self.client.post(self.review_url(task))
+        task.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNotNone(task.review_requested_at)
+        self.assertEqual(
+            response.json()["review_requested_at"],
+            api_timestamp(task.review_requested_at),
+        )
+        # Sending is something that happened in the task and in the project.
+        self.assertGreaterEqual(task.updated_at, task.review_requested_at)
+        self.login_as(self.owner)
+        tasks = self.client.get(self.tasks_url()).json()
+        self.assertEqual(
+            [row["title"] for row in tasks if row["review_requested_at"]], ["Spec"]
+        )
+        detail = self.client.get(self.project_url()).json()
+        self.assertEqual(detail["last_activity_at"], api_timestamp(task.updated_at))
+
+    def test_only_the_assignee_sends_a_task_for_review(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member, status="done"
+        )
+        nobodys = Task.objects.create(
+            project=self.project, title="Nobodys", status="done"
+        )
+        for user, target, expected in (
+            # The lead looks at what waits and sends nothing.
+            (self.owner, task, 403),
+            (self.admin, task, 403),
+            (self.viewer, task, 403),
+            (self.member, nobodys, 403),
+            (self.outsider, task, 403),
+            (self.stranger, task, 404),
+        ):
+            with self.subTest(user=user.username, task=target.title):
+                self.login_as(user)
+                response = self.client.post(self.review_url(target))
+                self.assertEqual(response.status_code, expected)
+        self.assertFalse(Task.objects.exclude(review_requested_at=None).exists())
+
+    def test_a_viewer_who_is_the_assignee_does_not_send_a_task_for_review(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.viewer, status="done"
+        )
+        self.login_as(self.viewer)
+        response = self.client.post(self.review_url(task))
+        self.assertEqual(response.status_code, 403)
+        task.refresh_from_db()
+        self.assertIsNone(task.review_requested_at)
+
+    def test_only_a_finished_task_is_sent_for_review(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        self.login_as(self.member)
+        response = self.client.post(self.review_url(task))
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(
+            response.json(), {"detail": "Finish the task before sending it for review."}
+        )
+        task.refresh_from_db()
+        self.assertIsNone(task.review_requested_at)
+
+    def test_sending_a_task_twice_keeps_the_first_moment(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member, status="done"
+        )
+        self.login_as(self.member)
+        self.client.post(self.review_url(task))
+        task.refresh_from_db()
+        first = task.review_requested_at
+        self.client.post(self.review_url(task))
+        task.refresh_from_db()
+        self.assertEqual(task.review_requested_at, first)
+
+    def test_a_task_taken_back_no_longer_waits_for_a_review(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member, status="done"
+        )
+        self.login_as(self.member)
+        self.client.post(self.review_url(task))
+        # The lead correcting the text leaves it waiting.
+        self.login_as(self.owner)
+        self.patch_task(task, {"title": "Spec, second draft"})
+        task.refresh_from_db()
+        self.assertIsNotNone(task.review_requested_at)
+        # Taking it out of "done" takes it back from the lead, whoever does that.
+        for user, status in ((self.owner, "todo"), (self.member, "in_progress")):
+            with self.subTest(user=user.username):
+                task.status = "done"
+                task.review_requested_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+                task.save()
+                self.login_as(user)
+                response = self.patch_task(task, {"status": status})
+                self.assertEqual(response.status_code, 200)
+                self.assertIsNone(response.json()["review_requested_at"])
+        task.refresh_from_db()
+        self.assertIsNone(task.review_requested_at)
+
+    def test_an_anonymous_request_to_send_a_task_for_review_is_refused(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member, status="done"
+        )
+        response = Client().post(self.review_url(task))
+        self.assertEqual(response.status_code, 401)
+
+    def decision_url(self, task):
+        return self.review_url(task) + "/decision"
+
+    def comments_url(self, task):
+        return self.task_url(task) + "/comments"
+
+    def waiting_task(self, title="Spec"):
+        """A finished task that its assignee has sent to the lead."""
+        task = Task.objects.create(
+            project=self.project, title=title, assignee=self.member, status="done"
+        )
+        Task.objects.filter(pk=task.pk).update(
+            review_requested_at=datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
+        )
+        return task
+
+    def test_the_lead_approves_a_task_that_waits_for_review(self):
+        task = self.waiting_task()
+        self.login_as(self.owner)
+        response = self.post(self.decision_url(task), {"decision": "approved"})
+        task.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            (task.status, task.review_requested_at, task.review_decision),
+            ("done", None, "approved"),
+        )
+        self.assertEqual(
+            response.json()["review_decided_at"], api_timestamp(task.review_decided_at)
+        )
+        # It no longer waits, but keeps its mark.
+        rows = self.client.get(self.tasks_url()).json()
+        self.assertEqual(
+            [(row["review_requested_at"], row["review_decision"]) for row in rows],
+            [(None, "approved")],
+        )
+
+    def test_the_lead_returns_a_task_with_what_has_to_be_corrected(self):
+        task = self.waiting_task()
+        self.login_as(self.owner)
+        response = self.post(
+            self.decision_url(task),
+            {"decision": "returned", "comment": "  The numbers are last year's.  "},
+        )
+        task.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            (task.status, task.review_requested_at, task.review_decision),
+            ("in_progress", None, "returned"),
+        )
+        # The note is a comment, and the assignee reads it.
+        self.login_as(self.member)
+        comments = self.client.get(self.comments_url(task)).json()
+        self.assertEqual(len(comments), 1)
+        self.assertEqual(comments[0]["author"], user_json(self.owner))
+        self.assertEqual(comments[0]["text"], "The numbers are last year's.")
+        rows = self.client.get(self.tasks_url()).json()
+        self.assertEqual(
+            (rows[0]["status"], rows[0]["review_decision"]),
+            ("in_progress", "returned"),
+        )
+
+    def test_a_task_is_returned_only_with_a_note(self):
+        task = self.waiting_task()
+        self.login_as(self.owner)
+        for note in ("", "   "):
+            with self.subTest(note=note):
+                response = self.post(
+                    self.decision_url(task), {"decision": "returned", "comment": note}
+                )
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(
+                    response.json()["detail"][0]["loc"], ["body", "payload", "comment"]
+                )
+        task.refresh_from_db()
+        self.assertEqual((task.status, task.review_decision), ("done", ""))
+        self.assertIsNotNone(task.review_requested_at)
+        self.assertFalse(TaskComment.objects.exists())
+
+    def test_only_the_project_lead_decides_about_a_sent_task(self):
+        task = self.waiting_task()
+        for user, expected in (
+            (self.admin, 403),
+            # The assignee sends the task and does not judge it.
+            (self.member, 403),
+            (self.viewer, 403),
+            (self.outsider, 403),
+            (self.stranger, 404),
+        ):
+            with self.subTest(user=user.username):
+                self.login_as(user)
+                response = self.post(self.decision_url(task), {"decision": "approved"})
+                self.assertEqual(response.status_code, expected)
+        task.refresh_from_db()
+        self.assertEqual(
+            (task.review_requested_at is None, task.review_decision), (False, "")
+        )
+
+    def test_an_anonymous_request_to_decide_is_refused(self):
+        task = self.waiting_task()
+        response = Client().post(
+            self.decision_url(task), {"decision": "approved"}, content_type="application/json"
+        )
+        self.assertEqual(response.status_code, 401)
+
+    def test_only_a_task_that_waits_gets_a_decision(self):
+        unsent = Task.objects.create(
+            project=self.project, title="Unsent", assignee=self.member, status="done"
+        )
+        being_worked_on = Task.objects.create(
+            project=self.project, title="Being worked on", assignee=self.member
+        )
+        decided = self.waiting_task(title="Decided")
+        self.login_as(self.owner)
+        self.post(self.decision_url(decided), {"decision": "approved"})
+        for task in (unsent, being_worked_on, decided):
+            with self.subTest(task=task.title):
+                response = self.post(self.decision_url(task), {"decision": "approved"})
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(
+                    response.json(), {"detail": "The task was not sent for review."}
+                )
+
+    def test_rejects_an_unknown_decision(self):
+        task = self.waiting_task()
+        self.login_as(self.owner)
+        response = self.post(self.decision_url(task), {"decision": "maybe"})
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"][0]["loc"], ["body", "payload", "decision"]
+        )
+
+    def test_an_approval_may_carry_a_comment(self):
+        task = self.waiting_task()
+        self.login_as(self.owner)
+        response = self.post(
+            self.decision_url(task), {"decision": "approved", "comment": "Well done."}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [comment.text for comment in TaskComment.objects.filter(task=task)],
+            ["Well done."],
+        )
+
+    def test_a_returned_task_waits_again_once_it_is_finished_and_sent(self):
+        task = self.waiting_task()
+        self.login_as(self.owner)
+        self.post(
+            self.decision_url(task), {"decision": "returned", "comment": "Fix it."}
+        )
+        self.login_as(self.member)
+        response = self.patch_task(task, {"status": "done"})
+        # Done again, the task has answered the return; it waits only once it is sent.
+        self.assertEqual(response.json()["review_decision"], "")
+        self.assertIsNone(response.json()["review_requested_at"])
+        self.client.post(self.review_url(task))
+        task.refresh_from_db()
+        self.assertEqual(
+            (task.review_requested_at is None, task.review_decision), (False, "")
+        )
+
+    def test_an_approval_is_dropped_once_the_task_is_worked_on_again(self):
+        task = self.waiting_task()
+        self.login_as(self.owner)
+        self.post(self.decision_url(task), {"decision": "approved"})
+        self.login_as(self.member)
+        response = self.patch_task(task, {"status": "in_progress"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            (response.json()["review_decision"], response.json()["review_decided_at"]),
+            ("", None),
+        )
+
+    def test_a_participant_comments_on_a_task(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        start = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
+        Task.objects.filter(pk=task.pk).update(updated_at=start)
+        self.login_as(self.member)
+        response = self.post(self.comments_url(task), {"text": "  Half of it is written.  "})
+        comment = TaskComment.objects.get(task=task)
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(
+            response.json(),
+            {
+                "id": comment.pk,
+                "task_id": task.pk,
+                "author": user_json(self.member),
+                "text": "Half of it is written.",
+                "created_at": api_timestamp(comment.created_at),
+            },
+        )
+        # The others in the project read it, and it counts as activity.
+        self.login_as(self.viewer)
+        rows = self.client.get(self.comments_url(task)).json()
+        self.assertEqual([row["text"] for row in rows], ["Half of it is written."])
+        task.refresh_from_db()
+        self.assertGreater(task.updated_at, start)
+
+    def test_an_admin_comments_too_but_nobody_else(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        for user, expected in (
+            (self.admin, 201),
+            (self.viewer, 403),
+            (self.outsider, 403),
+            (self.stranger, 404),
+        ):
+            with self.subTest(user=user.username):
+                self.login_as(user)
+                response = self.post(self.comments_url(task), {"text": "A note"})
+                self.assertEqual(response.status_code, expected)
+        self.assertEqual(TaskComment.objects.count(), 1)
+
+    def test_an_anonymous_request_to_comment_is_refused(self):
+        task = Task.objects.create(project=self.project, title="Spec")
+        response = Client().post(
+            self.comments_url(task), {"text": "A note"}, content_type="application/json"
+        )
+        self.assertEqual(response.status_code, 401)
+
+    def test_a_comment_needs_text(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        self.login_as(self.member)
+        for payload in ({"text": ""}, {"text": "   "}, {}):
+            with self.subTest(payload=payload):
+                response = self.post(self.comments_url(task), payload)
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(
+                    response.json()["detail"][0]["loc"], ["body", "payload", "text"]
+                )
+        self.assertFalse(TaskComment.objects.exists())
+
+    def test_comments_are_listed_oldest_first(self):
+        task = Task.objects.create(project=self.project, title="Spec")
+        start = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
+        for seconds, text in enumerate(("First", "Second", "Third")):
+            comment = TaskComment.objects.create(task=task, author=self.member, text=text)
+            TaskComment.objects.filter(pk=comment.pk).update(
+                created_at=start + timedelta(seconds=seconds)
+            )
+        self.login_as(self.owner)
+        rows = self.client.get(self.comments_url(task)).json()
+        self.assertEqual([row["text"] for row in rows], ["First", "Second", "Third"])
+
+    def test_a_lead_who_is_only_looking_reads_comments_without_emails(self):
+        # An address to hide; the others in the project still see it.
+        self.member.email = "carol@example.com"
+        self.member.save()
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        TaskComment.objects.create(task=task, author=self.member, text="A note")
+        self.login_as(self.member)
+        rows = self.client.get(self.comments_url(task)).json()
+        self.assertEqual(rows[0]["author"]["email"], "carol@example.com")
+        self.login_as(self.outsider)
+        response = self.client.get(self.comments_url(task))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()[0]["author"]["email"], "")
+        self.assertEqual(response.json()[0]["author"]["username"], "carol")
+
+    def test_comments_of_another_project_are_not_found_here(self):
+        elsewhere = Task.objects.create(project=self.other, title="Elsewhere")
+        self.login_as(self.owner)
+        self.assertEqual(self.client.get(self.comments_url(elsewhere)).status_code, 404)
+        response = self.post(self.comments_url(elsewhere), {"text": "A note"})
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(TaskComment.objects.count(), 0)
+
     def test_an_anonymous_request_to_delete_a_task_is_refused(self):
         task = Task.objects.create(
             project=self.project, title="Spec", assignee=self.member
@@ -1247,6 +1637,9 @@ class ProjectApiTests(TestCase):
                 "due_date": later.isoformat(),
                 "assignee": user_json(self.viewer),
                 "created_at": api_timestamp(task.created_at),
+                "review_requested_at": None,
+                "review_decision": "",
+                "review_decided_at": None,
             },
         )
 

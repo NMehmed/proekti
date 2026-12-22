@@ -5,7 +5,7 @@ from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.test import TestCase
 
-from .models import Membership, Project, Task
+from .models import Membership, Project, Task, TaskComment
 
 User = get_user_model()
 
@@ -145,6 +145,50 @@ class TaskAssignmentTests(TestCase):
         task.refresh_from_db()
         self.assertIsNone(task.assignee)
 
+    def test_a_task_that_is_not_done_never_waits_for_a_review(self):
+        task = Task.objects.create(project=self.project, title="Spec", status="done")
+        task.review_requested_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        task.save()
+        task.refresh_from_db()
+        self.assertIsNotNone(task.review_requested_at)
+        task.status = Task.Status.IN_PROGRESS
+        task.save(update_fields=["status"])
+        task.refresh_from_db()
+        self.assertIsNone(task.review_requested_at)
+
+    def test_an_approval_is_kept_only_while_the_task_is_done(self):
+        task = Task.objects.create(project=self.project, title="Spec", status="done")
+        task.review_decision = "approved"
+        task.review_decided_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        task.save()
+        task.status = Task.Status.IN_PROGRESS
+        task.save(update_fields=["status"])
+        task.refresh_from_db()
+        self.assertEqual((task.review_decision, task.review_decided_at), ("", None))
+
+    def test_a_return_is_kept_until_the_task_is_done_again(self):
+        task = Task.objects.create(project=self.project, title="Spec", status="done")
+        # Returning it puts it back in progress in the same save.
+        task.status = Task.Status.IN_PROGRESS
+        task.review_decision = "returned"
+        task.review_decided_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        task.save()
+        # A correction of the text leaves the return in place.
+        task.title = "Spec, second draft"
+        task.save(update_fields=["title"])
+        task.refresh_from_db()
+        self.assertEqual(task.review_decision, "returned")
+        task.status = Task.Status.DONE
+        task.save(update_fields=["status"])
+        task.refresh_from_db()
+        self.assertEqual((task.review_decision, task.review_decided_at), ("", None))
+
+    def test_deleting_a_task_removes_its_comments(self):
+        task = Task.objects.create(project=self.project, title="Spec")
+        TaskComment.objects.create(task=task, author=self.member, text="A note")
+        task.delete()
+        self.assertEqual(TaskComment.objects.count(), 0)
+
 
 class RolePermissionTests(TestCase):
     def membership(self, role):
@@ -203,6 +247,19 @@ class RolePermissionTests(TestCase):
                     allowed,
                 )
 
+    def test_only_the_lead_decides_about_a_sent_task(self):
+        for role, allowed in (
+            (Membership.Role.OWNER, True),
+            (Membership.Role.ADMIN, False),
+            (Membership.Role.MEMBER, False),
+            (Membership.Role.VIEWER, False),
+        ):
+            with self.subTest(role=role):
+                self.assertEqual(
+                    self.membership(role).has_perm(Membership.Permission.REVIEW_TASK),
+                    allowed,
+                )
+
     def test_members_change_tasks_but_neither_add_nor_delete_them(self):
         member = self.membership(Membership.Role.MEMBER)
         self.assertEqual(
@@ -257,6 +314,8 @@ class DbConstraintTests(TestCase):
             (Membership, "membership_role_valid", Membership.Role.values),
             (Membership, "membership_status_valid", Membership.Status.values),
             (Task, "task_status_valid", Task.Status.values),
+            # No decision yet is an empty one.
+            (Task, "task_review_decision_valid", ["", *Task.Review.values]),
             (Project, "project_status_valid", Project.Status.values),
         ):
             with self.subTest(model=model.__name__):
@@ -284,3 +343,7 @@ class DbConstraintTests(TestCase):
     def test_database_rejects_unknown_task_statuses(self):
         with self.assertRaises(IntegrityError), transaction.atomic():
             Task.objects.filter(pk=self.task.pk).update(status="later")
+
+    def test_database_rejects_an_unknown_review_decision(self):
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Task.objects.filter(pk=self.task.pk).update(review_decision="maybe")
