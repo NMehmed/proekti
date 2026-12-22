@@ -121,8 +121,13 @@ export const messages = {
     filters: {
       all: 'Всички',
       mine: 'Мои',
+      review: 'За проверка',
     },
     noneMine: 'Няма задачи, възложени на теб.',
+    noneForReview: 'Няма задачи за проверка.',
+    // What the assignee says with a finished task, and what the lead then sees.
+    sendForReview: 'Изпрати за проверка',
+    sentForReviewOn: 'Изпратена за проверка на {moment}',
     edit: 'Редактирай задача',
     delete: 'Изтрий задача',
     deleteTitle: 'Да се изтрие ли задачата?',

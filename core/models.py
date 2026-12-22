@@ -180,6 +180,8 @@ class Task(models.Model):
     due_date = models.DateField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+    # When the assignee asked the lead to look at the finished task; None until then.
+    review_requested_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         constraints = [
@@ -197,6 +199,12 @@ class Task(models.Model):
     def save(self, *args, **kwargs):
         # Validation doesn't run on save, so the assignee rule is applied here too.
         self._check_assignee_is_member()
+        # A task waits for a review only while it is finished.
+        if self.status != self.Status.DONE and self.review_requested_at is not None:
+            self.review_requested_at = None
+            update_fields = kwargs.get("update_fields")
+            if update_fields is not None and "review_requested_at" not in update_fields:
+                kwargs["update_fields"] = [*update_fields, "review_requested_at"]
         super().save(*args, **kwargs)
 
     def _check_assignee_is_member(self):

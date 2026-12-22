@@ -16,10 +16,11 @@ import {
 import * as api from '../api/endpoints'
 import { describeFailure } from '../api/client'
 import type { Task, TaskStatus } from '../api/types'
-import { formatDate } from '../format'
-import { messages } from '../messages'
+import { formatDate, formatMoment } from '../format'
+import { fill, messages } from '../messages'
 import { nameWithUsername } from '../user'
 import { StatusChip } from './StatusChip'
+import { TaskReviewChip } from './TaskReviewChip'
 
 const statuses: TaskStatus[] = ['todo', 'in_progress', 'done']
 
@@ -43,6 +44,13 @@ export function TaskDetailsDialog({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [submitting, setSubmitting] = useState(false)
 
+  function showFailure(reason: unknown) {
+    const failure = describeFailure(reason)
+    setMessage(failure.message)
+    setFieldErrors(failure.fieldErrors)
+    setSubmitting(false)
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setSubmitting(true)
@@ -53,10 +61,24 @@ export function TaskDetailsDialog({
       onSaved()
       onClose()
     } catch (reason) {
-      const failure = describeFailure(reason)
-      setMessage(failure.message)
-      setFieldErrors(failure.fieldErrors)
-      setSubmitting(false)
+      showFailure(reason)
+    }
+  }
+
+  // A status chosen but not saved yet goes to the lead together with the sending.
+  async function handleSendForReview() {
+    setSubmitting(true)
+    setMessage('')
+    setFieldErrors({})
+    try {
+      if (status !== task.status) {
+        await api.updateTask(task.project_id, task.id, { status })
+      }
+      await api.sendTaskForReview(task.project_id, task.id)
+      onSaved()
+      onClose()
+    } catch (reason) {
+      showFailure(reason)
     }
   }
 
@@ -73,6 +95,7 @@ export function TaskDetailsDialog({
                 {task.title}
               </Typography>
               {!canSetStatus && <StatusChip status={task.status} />}
+              {task.review_requested_at && <TaskReviewChip />}
             </Stack>
             {/* The description keeps the line breaks it was written with. */}
             {task.description ? (
@@ -104,6 +127,13 @@ export function TaskDetailsDialog({
                 ))}
               </TextField>
             )}
+            {task.review_requested_at && (
+              <Typography color="info">
+                {fill(messages.tasks.sentForReviewOn, {
+                  moment: formatMoment(task.review_requested_at),
+                })}
+              </Typography>
+            )}
             <Typography color="text.secondary">
               {`${messages.tasks.assignee}: ${
                 task.assignee
@@ -131,6 +161,17 @@ export function TaskDetailsDialog({
               >
                 {messages.common.save}
               </Button>
+              {/* Only a finished task goes to the lead, and only once. */}
+              {!task.review_requested_at && status === 'done' && (
+                <Button
+                  variant="outlined"
+                  color="info"
+                  disabled={submitting}
+                  onClick={handleSendForReview}
+                >
+                  {messages.tasks.sendForReview}
+                </Button>
+              )}
             </>
           ) : (
             <Button onClick={onClose} variant="contained" autoFocus>

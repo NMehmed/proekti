@@ -92,6 +92,8 @@ export interface Task {
   assignee: User | null
   created_at: string
   updated_at: string
+  // Set once the assignee has sent the finished task to the lead for review.
+  review_requested_at: string | null
 }
 
 export interface ProjectInput {

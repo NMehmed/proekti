@@ -53,6 +53,7 @@ import { StatusChip } from '../components/StatusChip'
 import { TaskCreateDialog } from '../components/TaskCreateDialog'
 import { TaskDetailsDialog } from '../components/TaskDetailsDialog'
 import { TaskEditDialog } from '../components/TaskEditDialog'
+import { TaskReviewChip } from '../components/TaskReviewChip'
 import { formatDate, formatMoment } from '../format'
 import { fill, messages } from '../messages'
 import { fullName, nameWithUsername } from '../user'
@@ -60,11 +61,12 @@ import { fullName, nameWithUsername } from '../user'
 const projectStatuses: ProjectStatus[] = ['active', 'paused', 'finished']
 const memberStatuses: MemberStatus[] = ['active', 'inactive']
 
-// "mine" leaves only the tasks given to the signed-in user.
-type TaskFilter = 'all' | 'mine'
+// "mine" leaves only the tasks given to the signed-in user, "review" only those
+// that wait for the lead.
+type TaskFilter = 'all' | 'mine' | 'review'
 
 // In the order the filters are offered.
-const taskFilters: TaskFilter[] = ['all', 'mine']
+const taskFilters: TaskFilter[] = ['all', 'mine', 'review']
 
 const taskFilterLabels: Record<TaskFilter, string> = messages.tasks.filters
 
@@ -138,9 +140,19 @@ export function ProjectPage() {
   // A lead who is not in the project may look, but not act: the role is null then.
   const ownsProject = project?.role === 'owner'
   const myMembership = members?.find((member) => member.user.id === user?.id)
-  const shownTasks = tasks?.filter(
-    (task) => taskFilter === 'all' || task.assignee?.id === user?.id,
+  // "Mine" means something only for somebody who is in the project, and what
+  // waits for a review only for its lead.
+  const offeredTaskFilters = taskFilters.filter(
+    (option) =>
+      option === 'all' ||
+      (option === 'mine' && Boolean(myMembership)) ||
+      (option === 'review' && ownsProject),
   )
+  const shownTasks = tasks?.filter((task) => {
+    if (taskFilter === 'mine') return task.assignee?.id === user?.id
+    if (taskFilter === 'review') return task.review_requested_at !== null
+    return true
+  })
 
   async function changeStatus(status: ProjectStatus) {
     setSavingStatus(true)
@@ -403,8 +415,7 @@ export function ProjectPage() {
               </CardContent>
             ) : (
               <>
-                {/* "Mine" means something only for somebody who is in the project. */}
-                {myMembership && (
+                {offeredTaskFilters.length > 1 && (
                   <Box sx={{ px: 2, pt: 1.5 }}>
                     <ToggleButtonGroup
                       exclusive
@@ -416,7 +427,7 @@ export function ProjectPage() {
                       }}
                       aria-label={messages.tasks.filterLabel}
                     >
-                      {taskFilters.map((option) => (
+                      {offeredTaskFilters.map((option) => (
                         <ToggleButton key={option} value={option}>
                           {taskFilterLabels[option]}
                         </ToggleButton>
@@ -426,7 +437,11 @@ export function ProjectPage() {
                 )}
                 {shownTasks?.length === 0 ? (
                   <Box sx={{ p: 2 }}>
-                    <Alert severity="info">{messages.tasks.noneMine}</Alert>
+                    <Alert severity="info">
+                      {taskFilter === 'review'
+                        ? messages.tasks.noneForReview
+                        : messages.tasks.noneMine}
+                    </Alert>
                   </Box>
                 ) : (
                   <List>
@@ -454,7 +469,10 @@ export function ProjectPage() {
                             }
                           />
                         </ListItemButton>
-                        <StatusChip status={task.status} />
+                        <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                          {task.review_requested_at && <TaskReviewChip />}
+                          <StatusChip status={task.status} />
+                        </Stack>
                       </ListItem>
                     ))}
                   </List>

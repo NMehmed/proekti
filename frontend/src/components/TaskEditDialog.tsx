@@ -10,12 +10,14 @@ import {
   MenuItem,
   Stack,
   TextField,
+  Typography,
 } from '@mui/material'
 import Delete from '@mui/icons-material/Delete'
 import * as api from '../api/endpoints'
 import { describeFailure } from '../api/client'
 import type { Membership, Task, TaskStatus } from '../api/types'
-import { messages } from '../messages'
+import { formatMoment } from '../format'
+import { fill, messages } from '../messages'
 import { nameWithUsername } from '../user'
 import { TaskDeleteDialog } from './TaskDeleteDialog'
 
@@ -101,6 +103,13 @@ export function TaskEditDialog({
           <DialogContent>
             <Stack spacing={2.5}>
               {message && <Alert severity="error">{message}</Alert>}
+              {task.review_requested_at && (
+                <Typography color="info">
+                  {fill(messages.tasks.sentForReviewOn, {
+                    moment: formatMoment(task.review_requested_at),
+                  })}
+                </Typography>
+              )}
               <TextField
                 label={messages.tasks.titleLabel}
                 value={title}
