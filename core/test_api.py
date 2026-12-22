@@ -1106,3 +1106,171 @@ class ProjectApiTests(TestCase):
             (carol["task_count"], carol["done_tasks"], carol["progress"]), (1, 1, 100)
         )
         self.assertEqual(carol["last_activity_at"], api_timestamp(task.updated_at))
+
+    def test_an_anonymous_request_to_delete_a_task_is_refused(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        response = Client().delete(self.task_url(task))
+        self.assertEqual(response.status_code, 401)
+
+    def test_the_project_lead_edits_a_task(self):
+        task = Task.objects.create(
+            project=self.project, title="Old", description="Old text",
+            assignee=self.member,
+        )
+        later = DUE + timedelta(days=5)
+        self.login_as(self.owner)
+        response = self.patch_task(
+            task,
+            {
+                "title": "New",
+                "description": "New text",
+                "assignee_id": self.viewer.pk,
+                "due_date": later.isoformat(),
+                "status": "done",
+            },
+        )
+        task.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data.pop("updated_at"), api_timestamp(task.updated_at))
+        self.assertEqual(
+            data,
+            {
+                "id": task.pk,
+                "project_id": self.project.pk,
+                "title": "New",
+                "description": "New text",
+                "status": "done",
+                "due_date": later.isoformat(),
+                "assignee": user_json(self.viewer),
+                "created_at": api_timestamp(task.created_at),
+            },
+        )
+
+    def test_the_fields_left_out_stay_as_they_are(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member, due_date=DUE
+        )
+        self.login_as(self.owner)
+        response = self.patch_task(task, {"title": "Spec v2"})
+        self.assertEqual(response.status_code, 200)
+        task.refresh_from_db()
+        self.assertEqual(
+            (task.title, task.description, task.assignee_id, task.due_date, task.status),
+            ("Spec v2", "", self.member.pk, DUE, "todo"),
+        )
+
+    def test_the_lead_may_leave_a_task_without_an_assignee_or_a_date(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member, due_date=DUE
+        )
+        self.login_as(self.owner)
+        response = self.patch_task(task, {"assignee_id": None, "due_date": None})
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.json()["assignee"])
+        self.assertIsNone(response.json()["due_date"])
+        task.refresh_from_db()
+        self.assertIsNone(task.assignee_id)
+        self.assertIsNone(task.due_date)
+
+    def test_nobody_but_the_lead_edits_a_task(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        for user, expected in (
+            (self.admin, 403),
+            # The assignee may set the status and nothing else.
+            (self.member, 403),
+            (self.viewer, 403),
+            (self.outsider, 404),
+            (self.stranger, 404),
+        ):
+            with self.subTest(user=user.username):
+                self.login_as(user)
+                # Valid values, so that the answer speaks of rights and not of form.
+                for field, value in (
+                    ("title", "Changed"),
+                    ("description", "Changed"),
+                    ("assignee_id", self.viewer.pk),
+                    ("due_date", DUE.isoformat()),
+                ):
+                    with self.subTest(field=field):
+                        response = self.patch_task(task, {field: value})
+                        self.assertEqual(response.status_code, expected)
+        task.refresh_from_db()
+        self.assertEqual(
+            (task.title, task.description, task.assignee_id, task.due_date),
+            ("Spec", "", self.member.pk, None),
+        )
+
+    def test_the_assignee_changes_the_status_but_nothing_else(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        self.login_as(self.member)
+        response = self.patch_task(task, {"status": "done", "title": "Mine now"})
+        self.assertEqual(response.status_code, 403)
+        task.refresh_from_db()
+        self.assertEqual((task.title, task.status), ("Spec", "todo"))
+        response = self.patch_task(task, {"status": "done"})
+        self.assertEqual(response.status_code, 200)
+        task.refresh_from_db()
+        self.assertEqual(task.status, "done")
+
+    def test_an_edited_task_keeps_the_rules_of_a_new_one(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        self.login_as(self.owner)
+        response = self.patch_task(task, {"assignee_id": self.outsider.pk})
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"][0]["loc"], ["body", "payload", "assignee_id"]
+        )
+        response = self.patch_task(task, {"title": ""})
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"][0]["loc"], ["body", "payload", "title"]
+        )
+        task.refresh_from_db()
+        self.assertEqual((task.title, task.assignee_id), ("Spec", self.member.pk))
+
+    def test_the_project_lead_deletes_a_task(self):
+        start = datetime(2026, 1, 1, 12, 0, 0, 500000, tzinfo=timezone.utc)
+        Project.objects.filter(pk=self.project.pk).update(updated_at=start)
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        self.login_as(self.owner)
+        response = self.client.delete(self.task_url(task))
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(Task.objects.filter(pk=task.pk).exists())
+        # Deleting a task is something that happened in the project.
+        self.project.refresh_from_db()
+        self.assertGreater(self.project.updated_at, start)
+
+    def test_nobody_but_the_lead_deletes_a_task(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        for user, expected in (
+            (self.admin, 403),
+            (self.member, 403),
+            (self.viewer, 403),
+            (self.outsider, 404),
+            (self.stranger, 404),
+        ):
+            with self.subTest(user=user.username):
+                self.login_as(user)
+                response = self.client.delete(self.task_url(task))
+                self.assertEqual(response.status_code, expected)
+        self.assertTrue(Task.objects.filter(pk=task.pk).exists())
+
+    def test_a_task_of_another_project_is_not_deleted_here(self):
+        elsewhere = Task.objects.create(project=self.other, title="Elsewhere")
+        self.login_as(self.owner)
+        response = self.client.delete(self.task_url(elsewhere))
+        self.assertEqual(response.status_code, 404)
+        self.assertTrue(Task.objects.filter(pk=elsewhere.pk).exists())

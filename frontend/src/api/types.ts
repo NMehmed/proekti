@@ -123,6 +123,11 @@ export interface TaskInput {
   due_date: string | null
 }
 
-export interface TaskStatusInput {
-  status: TaskStatus
+// What may change on a task; a field that is left out stays as it is.
+export interface TaskUpdateInput {
+  title?: string
+  description?: string
+  assignee_id?: number | null
+  status?: TaskStatus
+  due_date?: string | null
 }

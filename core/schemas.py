@@ -162,9 +162,13 @@ class TaskIn(Schema):
 
 
 class TaskUpdateIn(Schema):
-    """Body for changing a task; for now only how far it is."""
+    """Body for changing a task; every field that is left out stays as it is."""
 
-    status: Task.Status
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = None
+    assignee_id: int | None = None
+    status: Task.Status | None = None
+    due_date: date | None = None
 
 
 class TaskOut(Schema):

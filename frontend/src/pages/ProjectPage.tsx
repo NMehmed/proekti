@@ -52,6 +52,7 @@ import { RoleChip } from '../components/RoleChip'
 import { StatusChip } from '../components/StatusChip'
 import { TaskCreateDialog } from '../components/TaskCreateDialog'
 import { TaskDetailsDialog } from '../components/TaskDetailsDialog'
+import { TaskEditDialog } from '../components/TaskEditDialog'
 import { formatDate, formatMoment } from '../format'
 import { fill, messages } from '../messages'
 import { fullName } from '../user'
@@ -488,16 +489,25 @@ export function ProjectPage() {
         onClose={() => setCreatingTask(false)}
         onCreated={reload}
       />
-      {viewingTask && (
-        <TaskDetailsDialog
-          task={viewingTask}
-          canSetStatus={
-            ownsProject || viewingTask.assignee?.id === user?.id
-          }
-          onClose={() => setViewingTask(null)}
-          onSaved={reload}
-        />
-      )}
+      {viewingTask &&
+        // The lead corrects everything and may delete; the others only read
+        // or, as the assignee, say how far the task is.
+        (ownsProject ? (
+          <TaskEditDialog
+            task={viewingTask}
+            members={members ?? []}
+            onClose={() => setViewingTask(null)}
+            onSaved={reload}
+            onDeleted={reload}
+          />
+        ) : (
+          <TaskDetailsDialog
+            task={viewingTask}
+            canSetStatus={viewingTask.assignee?.id === user?.id}
+            onClose={() => setViewingTask(null)}
+            onSaved={reload}
+          />
+        ))}
       {editing && project && (
         <ProjectEditDialog
           project={project}
