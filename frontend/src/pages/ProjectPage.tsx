@@ -22,13 +22,15 @@ import ArrowBack from '@mui/icons-material/ArrowBack'
 import Delete from '@mui/icons-material/Delete'
 import Edit from '@mui/icons-material/Edit'
 import PersonAdd from '@mui/icons-material/PersonAdd'
+import PersonRemove from '@mui/icons-material/PersonRemove'
 import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom'
 import * as api from '../api/endpoints'
 import { errorMessage } from '../api/client'
-import type { ProjectStatus, User } from '../api/types'
+import type { Membership, ProjectStatus, User } from '../api/types'
 import { useLoad } from '../api/useLoad'
 import { useAuth } from '../auth/authContext'
 import { MemberAddDialog } from '../components/MemberAddDialog'
+import { MemberRemoveDialog } from '../components/MemberRemoveDialog'
 import { PageLoader } from '../components/PageLoader'
 import { ProjectDeleteDialog } from '../components/ProjectDeleteDialog'
 import { ProjectEditDialog } from '../components/ProjectEditDialog'
@@ -59,6 +61,8 @@ export function ProjectPage() {
   const [statusError, setStatusError] = useState('')
   const [editing, setEditing] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  // The participant the lead is about to remove; null when nobody is.
+  const [removing, setRemoving] = useState<Membership | null>(null)
 
   const loadProject = useCallback(
     () =>
@@ -75,7 +79,6 @@ export function ProjectPage() {
   const members = data?.[1]
   const tasks = data?.[2]
   // A lead who is not in the project may look, but not act: the role is null then.
-  const canManageMembers = project?.role === 'owner' || project?.role === 'admin'
   const canAddTasks =
     project !== undefined &&
     project.role !== null &&
@@ -217,7 +220,7 @@ export function ProjectPage() {
             <CardHeader
               title={messages.members.title}
               action={
-                canManageMembers && (
+                ownsProject && (
                   <Button
                     startIcon={<PersonAdd />}
                     onClick={() => setAddingMember(true)}
@@ -239,7 +242,21 @@ export function ProjectPage() {
                 {members.map((member) => (
                   <ListItem
                     key={member.id}
-                    secondaryAction={<RoleChip role={member.role} />}
+                    secondaryAction={
+                      <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center' }}>
+                        <RoleChip role={member.role} />
+                        {ownsProject && member.role !== 'owner' && (
+                          <Button
+                            color="error"
+                            size="small"
+                            startIcon={<PersonRemove />}
+                            onClick={() => setRemoving(member)}
+                          >
+                            {messages.members.remove}
+                          </Button>
+                        )}
+                      </Stack>
+                    }
                   >
                     <ListItemAvatar>
                       <Avatar>
@@ -310,10 +327,16 @@ export function ProjectPage() {
         open={addingMember}
         projectId={id}
         members={members ?? []}
-        myRole={project?.role ?? 'viewer'}
         onClose={() => setAddingMember(false)}
         onAdded={reload}
       />
+      {removing && (
+        <MemberRemoveDialog
+          member={removing}
+          onClose={() => setRemoving(null)}
+          onRemoved={reload}
+        />
+      )}
       <TaskCreateDialog
         open={creatingTask}
         projectId={id}

@@ -56,6 +56,9 @@ export const listMembers = (projectId: number) =>
 export const addMember = (projectId: number, payload: MembershipInput) =>
   request<Membership>('POST', `/api/projects/${projectId}/members`, payload)
 
+export const removeMember = (projectId: number, memberId: number) =>
+  request<void>('DELETE', `/api/projects/${projectId}/members/${memberId}`)
+
 export const listTasks = (projectId: number) =>
   request<Task[]>('GET', `/api/projects/${projectId}/tasks`)
 
