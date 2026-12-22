@@ -29,6 +29,17 @@ export const messages = {
     haveAccount: 'Вече имаш акаунт?',
     invalidCredentials: 'Грешно потребителско име или парола.',
     usernameTaken: 'Това потребителско име е заето.',
+    profile: 'Профил',
+  },
+  profile: {
+    title: 'Профил',
+    intro: 'Това виждат другите участници в проектите ти.',
+    firstName: 'Име',
+    lastName: 'Фамилия',
+    email: 'Имейл',
+    position: 'Позиция',
+    positionHint: 'Например „Разработчик“ или „Дизайнер“.',
+    saved: 'Профилът е запазен.',
   },
   projects: {
     title: 'Проекти',

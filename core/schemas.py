@@ -2,6 +2,7 @@ from datetime import date, datetime
 
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.validators import validate_email
 from ninja import Field, Schema
 from pydantic import field_validator
 
@@ -30,7 +31,28 @@ class UserOut(Schema):
     email: str
     first_name: str
     last_name: str
+    position: str
     is_project_lead: bool
+
+
+class UserUpdateIn(Schema):
+    """The personal information a user may edit; the username is not part of it."""
+
+    first_name: str = Field(max_length=150)
+    last_name: str = Field(max_length=150)
+    email: str = Field(max_length=254)
+    position: str = Field(max_length=100)
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, value: str) -> str:
+        # Empty is fine: the email is optional.
+        if value:
+            try:
+                validate_email(value)
+            except DjangoValidationError as exc:
+                raise ValueError("; ".join(exc.messages)) from exc
+        return value
 
 
 class UserOptionOut(Schema):

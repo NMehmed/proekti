@@ -12,6 +12,8 @@ class User(AbstractUser):
 
     # Given by an administrator; only project leads may create projects.
     is_project_lead = models.BooleanField(default=False)
+    # Written by the user: what they are, so that the others in a project see it.
+    position = models.CharField(max_length=100, blank=True)
 
 
 class Project(models.Model):

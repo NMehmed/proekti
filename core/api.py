@@ -229,6 +229,17 @@ def current_user(request):
     return request.auth
 
 
+@auth_router.patch("/me", response=schemas.UserOut)
+def update_current_user(request, payload: schemas.UserUpdateIn):
+    """Fills in the profile so that the others in a project see who this is."""
+    user = request.auth
+    changes = payload.model_dump()
+    for field, value in changes.items():
+        setattr(user, field, value)
+    user.save(update_fields=list(changes))
+    return user
+
+
 @users_router.get("", response=list[schemas.UserOptionOut])
 def list_users(request):
     # Names and emails stay private: anyone can register and reach this list.
