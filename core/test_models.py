@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model
 from django.core.exceptions import ValidationError
@@ -74,6 +74,15 @@ class ProjectOwnershipTests(TestCase):
         project.delete()
         self.assertFalse(Membership.objects.exists())
         self.assertFalse(Task.objects.exists())
+
+    def test_saving_a_project_moves_the_moment_it_was_last_changed(self):
+        project = Project.objects.create(name="Apollo", due_date=DUE)
+        old = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+        Project.objects.filter(pk=project.pk).update(updated_at=old)
+        project.name = "Artemis"
+        project.save()
+        project.refresh_from_db()
+        self.assertGreater(project.updated_at, old)
 
 
 class TaskAssignmentTests(TestCase):

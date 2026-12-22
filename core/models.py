@@ -38,6 +38,8 @@ class Project(models.Model):
         related_name="created_projects",
     )
     created_at = models.DateTimeField(auto_now_add=True)
+    # When the project itself was last saved; tasks and members are not counted here.
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         constraints = [

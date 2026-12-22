@@ -149,7 +149,7 @@ export function ProjectsPage() {
               sx={{ height: '100%' }}
             >
               <CardContent>
-                <Stack spacing={1.5} sx={{ minHeight: 212 }}>
+                <Stack spacing={1.5} sx={{ minHeight: 244 }}>
                   <Typography variant="h6" component="h2" noWrap>
                     {project.name}
                   </Typography>
@@ -173,6 +173,11 @@ export function ProjectsPage() {
                     {project.lead
                       ? fill(messages.projects.lead, { name: project.lead.username })
                       : messages.projects.noLead}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    {fill(messages.projects.lastActivity, {
+                      date: formatDateTime(project.last_activity_at),
+                    })}
                   </Typography>
                   <Stack
                     direction="row"

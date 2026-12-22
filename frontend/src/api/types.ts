@@ -38,6 +38,8 @@ export interface ProjectWithRole extends Project {
   lead: UserOption | null
   // The share of the project's tasks that are finished, in whole percent.
   progress: number
+  // When something last happened in the project.
+  last_activity_at: string
 }
 
 export interface Membership {
