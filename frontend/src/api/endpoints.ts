@@ -9,7 +9,10 @@ import type {
   ProjectStatusInput,
   ProjectWithRole,
   ProjectInput,
+  Reports,
   Task,
+  TaskComment,
+  TaskDecisionInput,
   TaskInput,
   TaskUpdateInput,
   User,
@@ -90,6 +93,35 @@ export const updateTask = (
   taskId: number,
   payload: TaskUpdateInput,
 ) => request<Task>('PATCH', `/api/projects/${projectId}/tasks/${taskId}`, payload)
+
+// Sends a finished task to the lead for review; for the person it is assigned to.
+export const sendTaskForReview = (projectId: number, taskId: number) =>
+  request<Task>('POST', `/api/projects/${projectId}/tasks/${taskId}/review`)
+
+// The lead's answer to a task that waits for review; a return carries what to correct.
+export const decideTaskReview = (
+  projectId: number,
+  taskId: number,
+  payload: TaskDecisionInput,
+) =>
+  request<Task>(
+    'POST',
+    `/api/projects/${projectId}/tasks/${taskId}/review/decision`,
+    payload,
+  )
+
+export const listTaskComments = (projectId: number, taskId: number) =>
+  request<TaskComment[]>('GET', `/api/projects/${projectId}/tasks/${taskId}/comments`)
+
+export const addTaskComment = (projectId: number, taskId: number, text: string) =>
+  request<TaskComment>('POST', `/api/projects/${projectId}/tasks/${taskId}/comments`, {
+    text,
+  })
+
+// The lead's overview of the reports in a project: what waits for them and
+// what every participant reported last.
+export const listReports = (projectId: number) =>
+  request<Reports>('GET', `/api/projects/${projectId}/reports`)
 
 // Deletes a task; for the lead of the project.
 export const deleteTask = (projectId: number, taskId: number) =>

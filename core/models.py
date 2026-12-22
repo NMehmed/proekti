@@ -95,6 +95,7 @@ class Membership(models.Model):
         EDIT_TASK = "edit_task", "Edit task"
         CHANGE_TASK = "change_task", "Change task"
         DELETE_TASK = "delete_task", "Delete task"
+        REVIEW_TASK = "review_task", "Review task"
 
     # One place says what a role may do, and the endpoints ask only this table:
     # the lead alone changes the project, its participants and its tasks,
@@ -162,6 +163,11 @@ class Task(models.Model):
         IN_PROGRESS = "in_progress", "In progress"
         DONE = "done", "Done"
 
+    # What the lead decided about a task that was sent to them.
+    class Review(models.TextChoices):
+        APPROVED = "approved", "Approved"
+        RETURNED = "returned", "Returned"
+
     title = models.CharField(max_length=200)
     description = models.TextField(blank=True)
     project = models.ForeignKey(
@@ -180,6 +186,17 @@ class Task(models.Model):
     due_date = models.DateField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+    # When the assignee asked the lead to look at the finished task; None until then.
+    review_requested_at = models.DateTimeField(null=True, blank=True)
+    # The lead's decision about a sent task, and when it was given; empty before any.
+    review_decision = models.CharField(
+        max_length=20, choices=Review.choices, blank=True
+    )
+    review_decided_at = models.DateTimeField(null=True, blank=True)
+    # What the assignee wrote about how the task was done; empty until they do.
+    report = models.TextField(blank=True)
+    # When the report was written; None while there is no report.
+    report_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         constraints = [
@@ -187,6 +204,11 @@ class Task(models.Model):
             models.CheckConstraint(
                 condition=models.Q(status__in=["todo", "in_progress", "done"]),
                 name="task_status_valid",
+            ),
+            # Spelled out the same way; an empty decision is no decision.
+            models.CheckConstraint(
+                condition=models.Q(review_decision__in=["", "approved", "returned"]),
+                name="task_review_decision_valid",
             ),
         ]
 
@@ -197,7 +219,34 @@ class Task(models.Model):
     def save(self, *args, **kwargs):
         # Validation doesn't run on save, so the assignee rule is applied here too.
         self._check_assignee_is_member()
+        # The marks of a review last only as long as they hold.
+        dropped = self._drop_review_marks_that_no_longer_hold()
+        update_fields = kwargs.get("update_fields")
+        if dropped and update_fields is not None:
+            kwargs["update_fields"] = [
+                *update_fields,
+                *(field for field in dropped if field not in update_fields),
+            ]
         super().save(*args, **kwargs)
+
+    def _drop_review_marks_that_no_longer_hold(self):
+        """A task waits for a review and keeps an approval only while it is done,
+        and keeps a return only until it is done again. Says what it dropped."""
+        if self.status != self.Status.DONE:
+            dropped = []
+            if self.review_requested_at is not None:
+                self.review_requested_at = None
+                dropped.append("review_requested_at")
+            if self.review_decision == self.Review.APPROVED:
+                self.review_decision = ""
+                self.review_decided_at = None
+                dropped += ["review_decision", "review_decided_at"]
+            return dropped
+        if self.review_decision == self.Review.RETURNED:
+            self.review_decision = ""
+            self.review_decided_at = None
+            return ["review_decision", "review_decided_at"]
+        return []
 
     def _check_assignee_is_member(self):
         """An assignee has to be a member of the task's project."""
@@ -214,6 +263,26 @@ class Task(models.Model):
 
     def __str__(self):
         return self.title
+
+
+class TaskComment(models.Model):
+    """Something somebody says about a task; the note of a return is one too."""
+
+    task = models.ForeignKey(Task, on_delete=models.CASCADE, related_name="comments")
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="task_comments",
+    )
+    text = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        # What was said about a task reads in the order it was written.
+        ordering = ["created_at", "pk"]
+
+    def __str__(self):
+        return f"{self.author} on {self.task}"
 
 
 @receiver(post_delete, sender=Membership)

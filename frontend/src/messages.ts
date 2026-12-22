@@ -106,6 +106,14 @@ export const messages = {
     noTasks: 'Няма възложени задачи.',
     openDetails: 'Виж детайлите',
   },
+  // The lead's overview of the reports in a project.
+  reports: {
+    title: 'Отчети',
+    waiting: 'Изискват внимание',
+    latest: 'Последен отчет на всеки участник',
+    reportedOn: 'Задача „{title}“ · отчет на {moment}',
+    noReport: 'Без отчет',
+  },
   tasks: {
     title: 'Задачи',
     create: 'Нова задача',
@@ -121,8 +129,35 @@ export const messages = {
     filters: {
       all: 'Всички',
       mine: 'Мои',
+      review: 'За проверка',
     },
     noneMine: 'Няма задачи, възложени на теб.',
+    noneForReview: 'Няма задачи за проверка.',
+    // What the assignee says with a finished task, and what the lead then sees.
+    sendForReview: 'Изпрати за проверка',
+    sentForReviewOn: 'Изпратена за проверка на {moment}',
+    // What the lead decides about a sent task, and what anybody says about a task.
+    approve: 'Одобри',
+    returnForCorrection: 'Върни за корекция',
+    returnLabel: 'Какво да се коригира',
+    returnNow: 'Върни',
+    approvedChip: 'Одобрена',
+    returnedChip: 'Върната за корекция',
+    approvedOn: 'Одобрена на {moment}',
+    returnedOn: 'Върната за корекция на {moment}',
+    // The assignee's account of a finished task, which the lead reads.
+    report: {
+      label: 'Отчет',
+      hint: 'Разкажи как свърши задачата. Ръководителят го чете.',
+      none: 'Все още няма отчет.',
+      needed: 'Напиши отчет, преди да завършиш задачата.',
+    },
+    comments: {
+      title: 'Коментари',
+      none: 'Няма коментари.',
+      label: 'Коментар',
+      add: 'Добави коментар',
+    },
     edit: 'Редактирай задача',
     delete: 'Изтрий задача',
     deleteTitle: 'Да се изтрие ли задачата?',

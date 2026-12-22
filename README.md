@@ -51,6 +51,14 @@ Changing a project, a participant or a task with an empty body is refused with a
 
 Only the lead of a project adds its tasks and assigns them, and edits or deletes them. The other participants work on the tasks and cannot add any. The person a task is assigned to, and the lead, set how far it is: to do, in progress or done.
 
+The person a task is assigned to can send it to the lead for review once it is done. It then waits for the lead, who finds it under „За проверка“, until its status leaves done.
+
+The lead answers a task that waits: it is approved, or it comes back to its assignee for correction together with a note of what to correct. Whoever may work on tasks in a project can comment on a task; a lead who is only looking into the project reads the comments and writes none.
+
+The person a task is assigned to writes its report, saying how it was done, and only they write it. They cannot set their task to done without a report, and a task goes to the lead for review only with one. The lead may still finish a task without a report.
+
+Every project lead sees an overview of the reports in a project, „Отчети“: the tasks that wait for the lead's decision, oldest first, and the latest report of every participant. A participant who has tasks in the project and no report is marked „Без отчет“. A lead who is only looking into the project sees the same overview, with the emails left out.
+
 Only project leads can create projects. An administrator marks them in the Django admin: open `Users`, open the user, tick "Is project lead" and save. The first administrator is made with `venv/Scripts/python manage.py createsuperuser`.
 
 Five wrong passwords in a row lock a username for 15 minutes. The limits are `LOGIN_FAILURE_LIMIT` and `LOGIN_FAILURE_WINDOW` in `config/settings.py`. The count is kept in the cache, so servers running several processes need a cache they share.
