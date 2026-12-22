@@ -1065,6 +1065,7 @@ class ProjectApiTests(TestCase):
                 "review_requested_at": None,
                 "review_decision": "",
                 "review_decided_at": None,
+                "report": "",
             },
         )
 
@@ -1193,7 +1194,7 @@ class ProjectApiTests(TestCase):
         )
         Task.objects.filter(pk=task.pk).update(updated_at=start)
         self.login_as(self.member)
-        response = self.patch_task(task, {"status": "done"})
+        response = self.patch_task(task, {"status": "done", "report": "Written."})
         self.assertEqual(response.status_code, 200)
         task.refresh_from_db()
         self.assertGreater(task.updated_at, start)
@@ -1216,7 +1217,11 @@ class ProjectApiTests(TestCase):
 
     def test_the_assignee_sends_a_finished_task_for_review(self):
         task = Task.objects.create(
-            project=self.project, title="Spec", assignee=self.member, status="done"
+            project=self.project,
+            title="Spec",
+            assignee=self.member,
+            status="done",
+            report="Written.",
         )
         self.login_as(self.member)
         response = self.client.post(self.review_url(task))
@@ -1284,19 +1289,28 @@ class ProjectApiTests(TestCase):
 
     def test_sending_a_task_twice_keeps_the_first_moment(self):
         task = Task.objects.create(
-            project=self.project, title="Spec", assignee=self.member, status="done"
+            project=self.project,
+            title="Spec",
+            assignee=self.member,
+            status="done",
+            report="Written.",
         )
         self.login_as(self.member)
         self.client.post(self.review_url(task))
         task.refresh_from_db()
         first = task.review_requested_at
+        self.assertIsNotNone(first)
         self.client.post(self.review_url(task))
         task.refresh_from_db()
         self.assertEqual(task.review_requested_at, first)
 
     def test_a_task_taken_back_no_longer_waits_for_a_review(self):
         task = Task.objects.create(
-            project=self.project, title="Spec", assignee=self.member, status="done"
+            project=self.project,
+            title="Spec",
+            assignee=self.member,
+            status="done",
+            report="Written.",
         )
         self.login_as(self.member)
         self.client.post(self.review_url(task))
@@ -1475,7 +1489,7 @@ class ProjectApiTests(TestCase):
             self.decision_url(task), {"decision": "returned", "comment": "Fix it."}
         )
         self.login_as(self.member)
-        response = self.patch_task(task, {"status": "done"})
+        response = self.patch_task(task, {"status": "done", "report": "Corrected."})
         # Done again, the task has answered the return; it waits only once it is sent.
         self.assertEqual(response.json()["review_decision"], "")
         self.assertIsNone(response.json()["review_requested_at"])
@@ -1598,6 +1612,105 @@ class ProjectApiTests(TestCase):
         self.assertEqual(response.status_code, 404)
         self.assertEqual(TaskComment.objects.count(), 0)
 
+    def test_the_assignee_writes_the_report_of_their_task(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        self.login_as(self.member)
+        response = self.patch_task(task, {"report": "  I rewrote the intro.  "})
+        task.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(task.report, "I rewrote the intro.")
+        self.assertEqual(response.json()["report"], "I rewrote the intro.")
+
+    def test_only_the_assignee_writes_the_report(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        for user, expected in (
+            (self.owner, 403),
+            (self.admin, 403),
+            (self.viewer, 403),
+            (self.outsider, 403),
+            (self.stranger, 404),
+        ):
+            with self.subTest(user=user.username):
+                self.login_as(user)
+                response = self.patch_task(task, {"report": "Not mine to write."})
+                self.assertEqual(response.status_code, expected)
+        task.refresh_from_db()
+        self.assertEqual(task.report, "")
+
+    def test_an_anonymous_request_to_write_a_report_is_refused(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        response = Client().patch(
+            self.task_url(task), {"report": "A report"}, content_type="application/json"
+        )
+        self.assertEqual(response.status_code, 401)
+
+    def test_the_assignee_cannot_finish_their_task_without_a_report(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        self.login_as(self.member)
+        for changes in ({"status": "done"}, {"status": "done", "report": "   "}):
+            with self.subTest(changes=changes):
+                response = self.patch_task(task, changes)
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(
+                    response.json()["detail"][0]["loc"], ["body", "payload", "report"]
+                )
+        task.refresh_from_db()
+        self.assertEqual((task.status, task.report), ("todo", ""))
+        # The report may come with the finishing.
+        response = self.patch_task(task, {"status": "done", "report": "Written."})
+        task.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual((task.status, task.report), ("done", "Written."))
+
+    def test_the_lead_may_finish_a_task_without_a_report(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        self.login_as(self.owner)
+        response = self.patch_task(task, {"status": "done"})
+        task.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual((task.status, task.report), ("done", ""))
+
+    def test_a_finished_task_keeps_its_report(self):
+        task = Task.objects.create(
+            project=self.project,
+            title="Spec",
+            assignee=self.member,
+            status="done",
+            report="Written.",
+        )
+        self.login_as(self.member)
+        response = self.patch_task(task, {"report": ""})
+        self.assertEqual(response.status_code, 422)
+        # Taken back into work, the report may go.
+        response = self.patch_task(task, {"status": "in_progress", "report": ""})
+        task.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual((task.status, task.report), ("in_progress", ""))
+
+    def test_a_task_is_sent_for_review_only_with_a_report(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member, status="done"
+        )
+        self.login_as(self.member)
+        response = self.client.post(self.review_url(task))
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json(), {"detail": "The task has no report yet."})
+        task.refresh_from_db()
+        self.assertIsNone(task.review_requested_at)
+        self.patch_task(task, {"report": "Written."})
+        response = self.client.post(self.review_url(task))
+        self.assertEqual(response.status_code, 200)
+
     def test_an_anonymous_request_to_delete_a_task_is_refused(self):
         task = Task.objects.create(
             project=self.project, title="Spec", assignee=self.member
@@ -1640,6 +1753,7 @@ class ProjectApiTests(TestCase):
                 "review_requested_at": None,
                 "review_decision": "",
                 "review_decided_at": None,
+                "report": "",
             },
         )
 
@@ -1708,10 +1822,10 @@ class ProjectApiTests(TestCase):
         self.assertEqual(response.status_code, 403)
         task.refresh_from_db()
         self.assertEqual((task.title, task.status), ("Spec", "todo"))
-        response = self.patch_task(task, {"status": "done"})
+        response = self.patch_task(task, {"status": "in_progress"})
         self.assertEqual(response.status_code, 200)
         task.refresh_from_db()
-        self.assertEqual(task.status, "done")
+        self.assertEqual(task.status, "in_progress")
 
     def test_an_edited_task_keeps_the_rules_of_a_new_one(self):
         task = Task.objects.create(

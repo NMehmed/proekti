@@ -137,6 +137,13 @@ export const messages = {
     returnedChip: 'Върната за корекция',
     approvedOn: 'Одобрена на {moment}',
     returnedOn: 'Върната за корекция на {moment}',
+    // The assignee's account of a finished task, which the lead reads.
+    report: {
+      label: 'Отчет',
+      hint: 'Разкажи как свърши задачата. Ръководителят го чете.',
+      none: 'Все още няма отчет.',
+      needed: 'Напиши отчет, преди да завършиш задачата.',
+    },
     comments: {
       title: 'Коментари',
       none: 'Няма коментари.',

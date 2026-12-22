@@ -189,6 +189,12 @@ class TaskAssignmentTests(TestCase):
         task.delete()
         self.assertEqual(TaskComment.objects.count(), 0)
 
+    def test_a_new_task_starts_without_a_report(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        self.assertEqual(task.report, "")
+
 
 class RolePermissionTests(TestCase):
     def membership(self, role):

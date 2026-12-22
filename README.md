@@ -55,6 +55,8 @@ The person a task is assigned to can send it to the lead for review once it is d
 
 The lead answers a task that waits: it is approved, or it comes back to its assignee for correction together with a note of what to correct. Whoever may work on tasks in a project can comment on a task; a lead who is only looking into the project reads the comments and writes none.
 
+The person a task is assigned to writes its report, saying how it was done, and only they write it. They cannot set their task to done without a report, and a task goes to the lead for review only with one. The lead may still finish a task without a report.
+
 Only project leads can create projects. An administrator marks them in the Django admin: open `Users`, open the user, tick "Is project lead" and save. The first administrator is made with `venv/Scripts/python manage.py createsuperuser`.
 
 Five wrong passwords in a row lock a username for 15 minutes. The limits are `LOGIN_FAILURE_LIMIT` and `LOGIN_FAILURE_WINDOW` in `config/settings.py`. The count is kept in the cache, so servers running several processes need a cache they share.

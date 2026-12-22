@@ -97,6 +97,8 @@ export interface Task {
   // What the lead last decided about a sent task; '' before any decision.
   review_decision: '' | 'approved' | 'returned'
   review_decided_at: string | null
+  // What the assignee wrote about how the task was done; '' until they do.
+  report: string
 }
 
 export interface TaskDecisionInput {
@@ -157,4 +159,6 @@ export interface TaskUpdateInput {
   assignee_id?: number | null
   status?: TaskStatus
   due_date?: string | null
+  // The assignee's account of how the task was done.
+  report?: string
 }

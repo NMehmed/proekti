@@ -22,6 +22,7 @@ import { taskReviewLine } from '../taskReview'
 import { nameWithUsername } from '../user'
 import { TaskComments } from './TaskComments'
 import { TaskDeleteDialog } from './TaskDeleteDialog'
+import { TaskReportView } from './TaskReportView'
 import { TaskReviewChip } from './TaskReviewChip'
 
 const statuses: TaskStatus[] = ['todo', 'in_progress', 'done']
@@ -252,6 +253,9 @@ export function TaskEditDialog({
                 fullWidth
                 slotProps={{ inputLabel: { shrink: true } }}
               />
+              {/* The report is the assignee's word; the lead only reads it. */}
+              <Divider />
+              <TaskReportView task={task} />
               <Divider />
               <TaskComments
                 projectId={task.project_id}

@@ -199,6 +199,14 @@ class TaskUpdateIn(Schema):
     assignee_id: int | None = None
     status: Task.Status | None = None
     due_date: date | None = None
+    # The assignee's account of how the task was done.
+    report: str = Field(default="", max_length=5000)
+
+    @field_validator("report", mode="before")
+    @classmethod
+    def cut_space(cls, value):
+        # A report of spaces is no report.
+        return value.strip() if isinstance(value, str) else value
 
 
 class TaskOut(Schema):
@@ -215,6 +223,7 @@ class TaskOut(Schema):
     # An empty decision is no decision yet.
     review_decision: Literal["", Task.Review.APPROVED, Task.Review.RETURNED]
     review_decided_at: datetime | None
+    report: str
 
 
 class TaskDecisionIn(Schema):

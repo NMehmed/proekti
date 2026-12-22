@@ -193,6 +193,8 @@ class Task(models.Model):
         max_length=20, choices=Review.choices, blank=True
     )
     review_decided_at = models.DateTimeField(null=True, blank=True)
+    # What the assignee wrote about how the task was done; empty until they do.
+    report = models.TextField(blank=True)
 
     class Meta:
         constraints = [

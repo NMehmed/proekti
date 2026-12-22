@@ -494,7 +494,8 @@ def create_task(request, project_id: int, payload: schemas.TaskIn):
     "/{project_id}/tasks/{task_id}", response=schemas.TaskOut
 )
 def update_task(request, project_id: int, task_id: int, payload: schemas.TaskUpdateIn):
-    """Changes a task: the lead may change anything, the assignee only its status."""
+    """Changes a task: the lead may change anything, the assignee only its status
+    and its report."""
     membership = acting_membership(request, project_id)
     try:
         task = Task.objects.select_related("assignee").get(
@@ -511,16 +512,22 @@ def update_task(request, project_id: int, task_id: int, payload: schemas.TaskUpd
         if field in changes and changes[field] is None:
             raise DjangoValidationError({field: ["This field cannot be null."]})
     may_edit = membership.has_perm(Membership.Permission.EDIT_TASK)
-    # The rest of the task is the lead's alone.
-    if set(changes) - {"status"} and not may_edit:
-        raise HttpError(403, "Only the project lead can edit a task.")
-    # The status is the assignee's say, as far as their role lets them work on tasks.
-    may_set_status = may_edit or (
-        task.assignee_id == request.auth.pk
-        and membership.has_perm(Membership.Permission.CHANGE_TASK)
+    # The status and the report are the assignee's say, as far as their role
+    # lets them work on tasks.
+    may_say = task.assignee_id == request.auth.pk and membership.has_perm(
+        Membership.Permission.CHANGE_TASK
     )
-    if "status" in changes and not may_set_status:
+    # The rest of the task is the lead's alone, and the report the assignee's.
+    if set(changes) - {"status", "report"} and not may_edit:
+        raise HttpError(403, "Only the project lead can edit a task.")
+    if "report" in changes and not may_say:
+        raise HttpError(403, "Only the assignee writes the report.")
+    if "status" in changes and not (may_edit or may_say):
         raise HttpError(403, "Only the assignee or the project lead can set a status.")
+    # A task the assignee finishes carries its report.
+    finished = changes.get("status", task.status) == Task.Status.DONE
+    if may_say and not may_edit and finished and not changes.get("report", task.report):
+        raise DjangoValidationError({"report": ["A finished task needs its report."]})
     for field, value in changes.items():
         setattr(task, field, value)
     try:
@@ -554,6 +561,8 @@ def send_task_for_review(request, project_id: int, task_id: int):
     if task.review_requested_at is not None:
         # It is already waiting; the first moment stays.
         return task
+    if not task.report:
+        raise HttpError(409, "The task has no report yet.")
     task.review_requested_at = timezone.now()
     # updated_at moves only when it is named here; it makes the sending an activity.
     task.save(update_fields=["review_requested_at", "updated_at"])
