@@ -161,6 +161,12 @@ class TaskIn(Schema):
     due_date: date | None = None
 
 
+class TaskUpdateIn(Schema):
+    """Body for changing a task; for now only how far it is."""
+
+    status: Task.Status
+
+
 class TaskOut(Schema):
     id: int
     project_id: int

@@ -115,6 +115,12 @@ export const messages = {
     dueDate: 'Краен срок',
     details: 'Задача',
     noDescription: 'Няма описание.',
+    filterLabel: 'Задачи за показване',
+    filters: {
+      all: 'Всички',
+      mine: 'Мои',
+    },
+    noneMine: 'Няма задачи, възложени на теб.',
     empty: 'Все още няма задачи.',
   },
   roles: {

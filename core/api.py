@@ -434,6 +434,30 @@ def create_task(request, project_id: int, payload: schemas.TaskIn):
     return 201, task
 
 
+@projects_router.patch(
+    "/{project_id}/tasks/{task_id}", response=schemas.TaskOut
+)
+def update_task(request, project_id: int, task_id: int, payload: schemas.TaskUpdateIn):
+    """Lets the person doing a task, or the lead, say how far it is."""
+    membership = membership_or_404(request, project_id)
+    try:
+        task = Task.objects.select_related("assignee").get(
+            pk=task_id, project_id=project_id
+        )
+    except Task.DoesNotExist:
+        raise HttpError(404, "Task not found.") from None
+    # The status is the assignee's say; the lead may set it for any task.
+    if (
+        task.assignee_id != request.auth.pk
+        and membership.role != Membership.Role.OWNER
+    ):
+        raise HttpError(403, "Only the assignee or the project lead can change a task.")
+    task.status = payload.status
+    # updated_at moves only when it is named here; it makes the change an activity.
+    task.save(update_fields=["status", "updated_at"])
+    return task
+
+
 api.add_router("/auth", auth_router)
 api.add_router("/users", users_router)
 api.add_router("/projects", projects_router)

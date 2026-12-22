@@ -1004,3 +1004,105 @@ class ProjectApiTests(TestCase):
             response.json()["detail"][0]["loc"], ["body", "payload", "title"]
         )
         self.assertFalse(Task.objects.exists())
+
+    def task_url(self, task):
+        return f"/api/projects/{self.project.pk}/tasks/{task.pk}"
+
+    def patch_task(self, task, payload):
+        url = self.task_url(task)
+        return self.client.patch(url, payload, content_type="application/json")
+
+    def test_the_assignee_says_how_far_their_task_is(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        self.login_as(self.member)
+        response = self.patch_task(task, {"status": "in_progress"})
+        task.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "in_progress")
+        self.assertEqual(response.json()["updated_at"], api_timestamp(task.updated_at))
+        self.assertEqual(task.status, "in_progress")
+
+    def test_the_project_lead_sets_the_status_of_any_task(self):
+        for assignee in (None, self.member):
+            with self.subTest(assignee=assignee and assignee.username):
+                task = Task.objects.create(
+                    project=self.project, title="Spec", assignee=assignee
+                )
+                self.login_as(self.owner)
+                response = self.patch_task(task, {"status": "done"})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["status"], "done")
+
+    def test_nobody_else_changes_a_task(self):
+        theirs = Task.objects.create(
+            project=self.project, title="Theirs", assignee=self.member
+        )
+        nobodys = Task.objects.create(project=self.project, title="Nobodys")
+        for user, task, expected in (
+            (self.admin, theirs, 403),
+            (self.member, nobodys, 403),
+            (self.viewer, theirs, 403),
+            (self.outsider, theirs, 404),
+            (self.stranger, theirs, 404),
+        ):
+            with self.subTest(user=user.username, task=task.title):
+                self.login_as(user)
+                response = self.patch_task(task, {"status": "done"})
+                self.assertEqual(response.status_code, expected)
+        self.assertEqual(Task.objects.get(pk=theirs.pk).status, "todo")
+        self.assertEqual(Task.objects.get(pk=nobodys.pk).status, "todo")
+
+    def test_an_anonymous_request_to_change_a_task_is_refused(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        response = Client().patch(
+            self.task_url(task), {"status": "done"}, content_type="application/json"
+        )
+        self.assertEqual(response.status_code, 401)
+
+    def test_a_task_of_another_project_is_not_found_here(self):
+        elsewhere = Task.objects.create(project=self.other, title="Elsewhere")
+        self.login_as(self.owner)
+        response = self.patch_task(elsewhere, {"status": "done"})
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(Task.objects.get(pk=elsewhere.pk).status, "todo")
+
+    def test_rejects_an_unknown_task_status(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        self.login_as(self.member)
+        response = self.patch_task(task, {"status": "soon"})
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json()["detail"][0]["loc"], ["body", "payload", "status"]
+        )
+        self.assertEqual(Task.objects.get(pk=task.pk).status, "todo")
+
+    def test_changing_a_status_is_an_activity_and_shows_in_the_progress(self):
+        start = datetime(2026, 1, 1, 12, 0, 0, 500000, tzinfo=timezone.utc)
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        Task.objects.filter(pk=task.pk).update(updated_at=start)
+        self.login_as(self.member)
+        response = self.patch_task(task, {"status": "done"})
+        self.assertEqual(response.status_code, 200)
+        task.refresh_from_db()
+        self.assertGreater(task.updated_at, start)
+        # The others in the project see the result at once.
+        self.login_as(self.viewer)
+        detail = self.client.get(self.project_url()).json()
+        self.assertEqual(detail["progress"], 100)
+        self.assertEqual(detail["last_activity_at"], api_timestamp(task.updated_at))
+        members = self.client.get(self.members_url()).json()
+        carol = next(
+            member for member in members if member["user"]["username"] == "carol"
+        )
+        self.assertEqual(
+            (carol["task_count"], carol["done_tasks"], carol["progress"]), (1, 1, 100)
+        )
+        self.assertEqual(carol["last_activity_at"], api_timestamp(task.updated_at))

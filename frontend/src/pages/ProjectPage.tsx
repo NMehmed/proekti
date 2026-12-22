@@ -16,6 +16,8 @@ import {
   MenuItem,
   Stack,
   TextField,
+  ToggleButton,
+  ToggleButtonGroup,
   Typography,
 } from '@mui/material'
 import Add from '@mui/icons-material/Add'
@@ -56,6 +58,14 @@ import { fullName } from '../user'
 
 const projectStatuses: ProjectStatus[] = ['active', 'paused', 'finished']
 const memberStatuses: MemberStatus[] = ['active', 'inactive']
+
+// "mine" leaves only the tasks given to the signed-in user.
+type TaskFilter = 'all' | 'mine'
+
+// In the order the filters are offered.
+const taskFilters: TaskFilter[] = ['all', 'mine']
+
+const taskFilterLabels: Record<TaskFilter, string> = messages.tasks.filters
 
 function displayName(user: User, currentUser: User | null): string {
   return currentUser?.id === user.id
@@ -106,6 +116,7 @@ export function ProjectPage() {
   const [viewing, setViewing] = useState<MemberDetails | null>(null)
   // The task somebody is reading; null when none is.
   const [viewingTask, setViewingTask] = useState<Task | null>(null)
+  const [taskFilter, setTaskFilter] = useState<TaskFilter>('all')
   const [savingMyStatus, setSavingMyStatus] = useState(false)
 
   const loadProject = useCallback(
@@ -126,6 +137,9 @@ export function ProjectPage() {
   // A lead who is not in the project may look, but not act: the role is null then.
   const ownsProject = project?.role === 'owner'
   const myMembership = members?.find((member) => member.user.id === user?.id)
+  const shownTasks = tasks?.filter(
+    (task) => taskFilter === 'all' || task.assignee?.id === user?.id,
+  )
 
   async function changeStatus(status: ProjectStatus) {
     setSavingStatus(true)
@@ -385,35 +399,61 @@ export function ProjectPage() {
                 </Typography>
               </CardContent>
             ) : (
-              <List>
-                {tasks.map((task) => (
-                  <ListItem
-                    key={task.id}
-                    // Pressing a task shows what it says.
-                    disableGutters
-                    sx={{ gap: 1.5, pr: 0, pl: 0 }}
+              <>
+                <Box sx={{ px: 2, pt: 1.5 }}>
+                  <ToggleButtonGroup
+                    exclusive
+                    size="small"
+                    value={taskFilter}
+                    onChange={(_event, chosen: TaskFilter | null) => {
+                      // Clicking the chosen filter again clears the choice, so it is kept.
+                      if (chosen !== null) setTaskFilter(chosen)
+                    }}
+                    aria-label={messages.tasks.filterLabel}
                   >
-                    <ListItemButton
-                      onClick={() => setViewingTask(task)}
-                      sx={{ flex: '1 1 auto', minWidth: 0, pr: 0 }}
-                    >
-                      <ListItemText
-                        primary={task.title}
-                        secondary={
-                          <>
-                            {task.assignee
-                              ? `${messages.tasks.assignee}: ${fullName(task.assignee)}`
-                              : messages.tasks.noAssignee}
-                            {task.due_date &&
-                              ` · ${messages.tasks.dueDate}: ${formatDate(task.due_date)}`}
-                          </>
-                        }
-                      />
-                    </ListItemButton>
-                    <StatusChip status={task.status} />
-                  </ListItem>
-                ))}
-              </List>
+                    {taskFilters.map((option) => (
+                      <ToggleButton key={option} value={option}>
+                        {taskFilterLabels[option]}
+                      </ToggleButton>
+                    ))}
+                  </ToggleButtonGroup>
+                </Box>
+                {shownTasks?.length === 0 ? (
+                  <Box sx={{ p: 2 }}>
+                    <Alert severity="info">{messages.tasks.noneMine}</Alert>
+                  </Box>
+                ) : (
+                  <List>
+                    {shownTasks?.map((task) => (
+                      <ListItem
+                        key={task.id}
+                        // Pressing a task shows what it says.
+                        disableGutters
+                        sx={{ gap: 1.5, pr: 0, pl: 0 }}
+                      >
+                        <ListItemButton
+                          onClick={() => setViewingTask(task)}
+                          sx={{ flex: '1 1 auto', minWidth: 0, pr: 0 }}
+                        >
+                          <ListItemText
+                            primary={task.title}
+                            secondary={
+                              <>
+                                {task.assignee
+                                  ? `${messages.tasks.assignee}: ${fullName(task.assignee)}`
+                                  : messages.tasks.noAssignee}
+                                {task.due_date &&
+                                  ` · ${messages.tasks.dueDate}: ${formatDate(task.due_date)}`}
+                              </>
+                            }
+                          />
+                        </ListItemButton>
+                        <StatusChip status={task.status} />
+                      </ListItem>
+                    ))}
+                  </List>
+                )}
+              </>
             )}
           </Card>
         </Box>
@@ -451,7 +491,11 @@ export function ProjectPage() {
       {viewingTask && (
         <TaskDetailsDialog
           task={viewingTask}
+          canSetStatus={
+            ownsProject || viewingTask.assignee?.id === user?.id
+          }
           onClose={() => setViewingTask(null)}
+          onSaved={reload}
         />
       )}
       {editing && project && (
