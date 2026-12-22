@@ -79,6 +79,10 @@ class Membership(models.Model):
         MEMBER = "member", "Member"
         VIEWER = "viewer", "Viewer"
 
+    class Status(models.TextChoices):
+        ACTIVE = "active", "Active"
+        INACTIVE = "inactive", "Inactive"
+
     class Permission(models.TextChoices):
         VIEW_PROJECT = "view_project", "View project"
         EDIT_PROJECT = "edit_project", "Edit project"
@@ -112,6 +116,12 @@ class Membership(models.Model):
         max_length=20, choices=Role.choices, default=Role.MEMBER
     )
     created_at = models.DateTimeField(auto_now_add=True)
+    # What the participant is responsible for in the project; the lead writes it.
+    responsibilities = models.TextField(blank=True)
+    # Chosen by the participant themself, so that the others can see it.
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.ACTIVE
+    )
 
     class Meta:
         constraints = [
@@ -123,6 +133,10 @@ class Membership(models.Model):
             models.CheckConstraint(
                 condition=models.Q(role__in=["owner", "admin", "member", "viewer"]),
                 name="membership_role_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(status__in=["active", "inactive"]),
+                name="membership_status_valid",
             ),
         ]
 

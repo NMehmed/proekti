@@ -147,6 +147,8 @@ class SchemaTests(TestCase):
                 },
                 "project_id": self.project.pk,
                 "role": "admin",
+                "responsibilities": "",
+                "status": "active",
             },
         )
 
@@ -183,6 +185,8 @@ class SchemaTests(TestCase):
                     },
                     "project_id": self.project.pk,
                     "role": "admin",
+                    "responsibilities": "",
+                    "status": "active",
                 }
             ],
         )
