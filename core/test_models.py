@@ -5,7 +5,7 @@ from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.test import TestCase
 
-from .models import Membership, Project, Task
+from .models import Checkpoint, Membership, Project, Task, TaskComment
 
 User = get_user_model()
 
@@ -145,6 +145,148 @@ class TaskAssignmentTests(TestCase):
         task.refresh_from_db()
         self.assertIsNone(task.assignee)
 
+    def test_a_task_that_is_not_done_never_waits_for_a_review(self):
+        task = Task.objects.create(project=self.project, title="Spec", status="done")
+        task.review_requested_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        task.save()
+        task.refresh_from_db()
+        self.assertIsNotNone(task.review_requested_at)
+        task.status = Task.Status.IN_PROGRESS
+        task.save(update_fields=["status"])
+        task.refresh_from_db()
+        self.assertIsNone(task.review_requested_at)
+
+    def test_an_approval_is_kept_only_while_the_task_is_done(self):
+        task = Task.objects.create(project=self.project, title="Spec", status="done")
+        task.review_decision = "approved"
+        task.review_decided_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        task.save()
+        task.status = Task.Status.IN_PROGRESS
+        task.save(update_fields=["status"])
+        task.refresh_from_db()
+        self.assertEqual((task.review_decision, task.review_decided_at), ("", None))
+
+    def test_a_return_is_kept_until_the_task_is_done_again(self):
+        task = Task.objects.create(project=self.project, title="Spec", status="done")
+        # Returning it puts it back in progress in the same save.
+        task.status = Task.Status.IN_PROGRESS
+        task.review_decision = "returned"
+        task.review_decided_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        task.save()
+        # A correction of the text leaves the return in place.
+        task.title = "Spec, second draft"
+        task.save(update_fields=["title"])
+        task.refresh_from_db()
+        self.assertEqual(task.review_decision, "returned")
+        task.status = Task.Status.DONE
+        task.save(update_fields=["status"])
+        task.refresh_from_db()
+        self.assertEqual((task.review_decision, task.review_decided_at), ("", None))
+
+    def test_deleting_a_task_removes_its_comments(self):
+        task = Task.objects.create(project=self.project, title="Spec")
+        TaskComment.objects.create(task=task, author=self.member, text="A note")
+        task.delete()
+        self.assertEqual(TaskComment.objects.count(), 0)
+
+    def test_a_new_task_starts_without_a_report(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        self.assertEqual(task.report, "")
+
+
+class CheckpointTests(TestCase):
+    def setUp(self):
+        self.member = User.objects.create_user("alice")
+        self.outsider = User.objects.create_user("bob")
+        self.project = Project.objects.create(name="Apollo", due_date=DUE)
+        self.project.memberships.create(user=self.member)
+
+    def test_a_new_checkpoint_starts_unfinished_and_empty(self):
+        checkpoint = Checkpoint.objects.create(project=self.project, title="Planning")
+        self.assertEqual(checkpoint.status, Checkpoint.Status.UNFINISHED)
+        self.assertEqual(checkpoint.expected_result, "")
+        self.assertIsNone(checkpoint.responsible)
+        self.assertIsNone(checkpoint.due_date)
+        self.assertEqual(list(checkpoint.tasks.all()), [])
+
+    def test_a_passed_deadline_does_not_change_the_status(self):
+        checkpoint = Checkpoint.objects.create(
+            project=self.project, title="Planning", due_date=DUE - timedelta(days=60)
+        )
+        checkpoint.refresh_from_db()
+        # Overdue is said by the lead, never by the calendar.
+        self.assertEqual(checkpoint.status, Checkpoint.Status.UNFINISHED)
+
+    def test_the_responsible_person_can_be_a_member_or_left_empty(self):
+        for responsible in (self.member, None):
+            with self.subTest(responsible=responsible):
+                checkpoint = Checkpoint.objects.create(
+                    project=self.project, title="Planning", responsible=responsible
+                )
+                self.assertEqual(checkpoint.responsible, responsible)
+
+    def test_the_responsible_person_cannot_be_a_non_member(self):
+        with self.assertRaises(ValidationError) as caught:
+            Checkpoint.objects.create(
+                project=self.project, title="Planning", responsible=self.outsider
+            )
+        self.assertIn("responsible", caught.exception.message_dict)
+        self.assertFalse(Checkpoint.objects.exists())
+
+    def test_making_a_non_member_responsible_is_rejected(self):
+        checkpoint = Checkpoint.objects.create(
+            project=self.project, title="Planning", responsible=self.member
+        )
+        checkpoint.responsible = self.outsider
+        with self.assertRaises(ValidationError):
+            checkpoint.save()
+        checkpoint.refresh_from_db()
+        self.assertEqual(checkpoint.responsible, self.member)
+
+    def test_model_validation_reports_the_responsible_field(self):
+        checkpoint = Checkpoint(
+            project=self.project, title="Planning", responsible=self.outsider
+        )
+        with self.assertRaises(ValidationError) as caught:
+            checkpoint.full_clean()
+        self.assertEqual(list(caught.exception.message_dict), ["responsible"])
+
+    def test_removing_a_member_clears_them_from_checkpoints_of_that_project_only(self):
+        other = Project.objects.create(name="Zephyr", due_date=DUE)
+        other.memberships.create(user=self.member)
+        here = Checkpoint.objects.create(
+            project=self.project, title="Planning", responsible=self.member
+        )
+        there = Checkpoint.objects.create(
+            project=other, title="Build", responsible=self.member
+        )
+        self.project.memberships.get(user=self.member).delete()
+        here.refresh_from_db()
+        there.refresh_from_db()
+        self.assertIsNone(here.responsible)
+        self.assertEqual(there.responsible, self.member)
+
+    def test_deleting_a_task_takes_it_off_the_checkpoint(self):
+        task = Task.objects.create(project=self.project, title="Spec")
+        checkpoint = Checkpoint.objects.create(project=self.project, title="Planning")
+        checkpoint.tasks.add(task)
+        task.delete()
+        self.assertEqual(list(checkpoint.tasks.all()), [])
+
+    def test_deleting_a_checkpoint_keeps_its_tasks(self):
+        task = Task.objects.create(project=self.project, title="Spec")
+        checkpoint = Checkpoint.objects.create(project=self.project, title="Planning")
+        checkpoint.tasks.add(task)
+        checkpoint.delete()
+        self.assertTrue(Task.objects.filter(pk=task.pk).exists())
+
+    def test_deleting_a_project_removes_its_checkpoints(self):
+        Checkpoint.objects.create(project=self.project, title="Planning")
+        self.project.delete()
+        self.assertFalse(Checkpoint.objects.exists())
+
 
 class RolePermissionTests(TestCase):
     def membership(self, role):
@@ -203,6 +345,34 @@ class RolePermissionTests(TestCase):
                     allowed,
                 )
 
+    def test_only_the_lead_decides_about_a_sent_task(self):
+        for role, allowed in (
+            (Membership.Role.OWNER, True),
+            (Membership.Role.ADMIN, False),
+            (Membership.Role.MEMBER, False),
+            (Membership.Role.VIEWER, False),
+        ):
+            with self.subTest(role=role):
+                self.assertEqual(
+                    self.membership(role).has_perm(Membership.Permission.REVIEW_TASK),
+                    allowed,
+                )
+
+    def test_only_the_lead_manages_checkpoints(self):
+        for role, allowed in (
+            (Membership.Role.OWNER, True),
+            (Membership.Role.ADMIN, False),
+            (Membership.Role.MEMBER, False),
+            (Membership.Role.VIEWER, False),
+        ):
+            with self.subTest(role=role):
+                self.assertEqual(
+                    self.membership(role).has_perm(
+                        Membership.Permission.MANAGE_CHECKPOINTS
+                    ),
+                    allowed,
+                )
+
     def test_members_change_tasks_but_neither_add_nor_delete_them(self):
         member = self.membership(Membership.Role.MEMBER)
         self.assertEqual(
@@ -257,7 +427,10 @@ class DbConstraintTests(TestCase):
             (Membership, "membership_role_valid", Membership.Role.values),
             (Membership, "membership_status_valid", Membership.Status.values),
             (Task, "task_status_valid", Task.Status.values),
+            # No decision yet is an empty one.
+            (Task, "task_review_decision_valid", ["", *Task.Review.values]),
             (Project, "project_status_valid", Project.Status.values),
+            (Checkpoint, "checkpoint_status_valid", Checkpoint.Status.values),
         ):
             with self.subTest(model=model.__name__):
                 constraint = next(
@@ -284,3 +457,12 @@ class DbConstraintTests(TestCase):
     def test_database_rejects_unknown_task_statuses(self):
         with self.assertRaises(IntegrityError), transaction.atomic():
             Task.objects.filter(pk=self.task.pk).update(status="later")
+
+    def test_database_rejects_an_unknown_review_decision(self):
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Task.objects.filter(pk=self.task.pk).update(review_decision="maybe")
+
+    def test_database_rejects_an_unknown_checkpoint_status(self):
+        checkpoint = Checkpoint.objects.create(project=self.project, title="Planning")
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Checkpoint.objects.filter(pk=checkpoint.pk).update(status="late")

@@ -3,7 +3,7 @@ from datetime import date
 from django.contrib.auth import authenticate, get_user_model, login, logout
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Max, Q
+from django.db.models import Count, F, Max, Prefetch, Q
 from django.middleware.csrf import get_token
 from django.utils import timezone
 from ninja import NinjaAPI, Router
@@ -12,7 +12,7 @@ from ninja.security import django_auth
 from ninja.utils import check_csrf
 
 from . import login_attempts, schemas
-from .models import Membership, Project, Task
+from .models import Checkpoint, Membership, Project, Task, TaskComment
 
 User = get_user_model()
 
@@ -135,11 +135,51 @@ def member_details(membership: Membership, plate=None) -> dict:
     }
 
 
+def tasks_of_project(project_id: int, task_ids) -> list[Task]:
+    """The tasks named, which all have to belong to the project; they come in
+    the order of the task list."""
+    wanted = list(dict.fromkeys(task_ids))
+    tasks = list(
+        Task.objects.filter(pk__in=wanted, project_id=project_id).order_by(
+            "created_at", "pk"
+        )
+    )
+    if len(tasks) != len(wanted):
+        raise DjangoValidationError(
+            {"task_ids": ["The tasks must belong to this project."]}
+        )
+    return tasks
+
+
+def checkpoint_details(checkpoint: Checkpoint, tasks=None) -> dict:
+    """A checkpoint as the project page shows it: its tasks and how far they are."""
+    tasks = list(checkpoint.tasks.all() if tasks is None else tasks)
+    done = sum(task.status == Task.Status.DONE for task in tasks)
+    return {
+        "id": checkpoint.pk,
+        "project_id": checkpoint.project_id,
+        "title": checkpoint.title,
+        "expected_result": checkpoint.expected_result,
+        "responsible": (
+            schemas.UserOut.model_validate(checkpoint.responsible).model_dump()
+            if checkpoint.responsible_id
+            else None
+        ),
+        "due_date": checkpoint.due_date,
+        "status": checkpoint.status,
+        "tasks": [
+            {"id": task.pk, "title": task.title, "status": task.status} for task in tasks
+        ],
+        "done_tasks": done,
+        "progress": share_in_percent(done, len(tasks)),
+    }
+
+
 def project_last_activity(project_ids) -> dict:
     """When something last happened in each project, by id.
 
-    That is the project's own last save, or else a task being made or changed,
-    or else a participant being added.
+    That is the project's own last save, or else a task or a checkpoint being made
+    or changed, or else a participant being added.
 
     Deleting is not seen here, because the row is gone; so every endpoint that
     deletes something in a project touches the project's own updated_at.
@@ -147,7 +187,11 @@ def project_last_activity(project_ids) -> dict:
     latest = dict(
         Project.objects.filter(pk__in=project_ids).values_list("pk", "updated_at")
     )
-    for model, moment in ((Task, "updated_at"), (Membership, "created_at")):
+    for model, moment in (
+        (Task, "updated_at"),
+        (Checkpoint, "updated_at"),
+        (Membership, "created_at"),
+    ):
         for project_id, happened in (
             model.objects.filter(project_id__in=project_ids)
             .values_list("project_id")
@@ -494,7 +538,8 @@ def create_task(request, project_id: int, payload: schemas.TaskIn):
     "/{project_id}/tasks/{task_id}", response=schemas.TaskOut
 )
 def update_task(request, project_id: int, task_id: int, payload: schemas.TaskUpdateIn):
-    """Changes a task: the lead may change anything, the assignee only its status."""
+    """Changes a task: the lead may change anything, the assignee only its status
+    and its report."""
     membership = acting_membership(request, project_id)
     try:
         task = Task.objects.select_related("assignee").get(
@@ -511,24 +556,156 @@ def update_task(request, project_id: int, task_id: int, payload: schemas.TaskUpd
         if field in changes and changes[field] is None:
             raise DjangoValidationError({field: ["This field cannot be null."]})
     may_edit = membership.has_perm(Membership.Permission.EDIT_TASK)
-    # The rest of the task is the lead's alone.
-    if set(changes) - {"status"} and not may_edit:
-        raise HttpError(403, "Only the project lead can edit a task.")
-    # The status is the assignee's say, as far as their role lets them work on tasks.
-    may_set_status = may_edit or (
-        task.assignee_id == request.auth.pk
-        and membership.has_perm(Membership.Permission.CHANGE_TASK)
+    # The status and the report are the assignee's say, as far as their role
+    # lets them work on tasks.
+    may_say = task.assignee_id == request.auth.pk and membership.has_perm(
+        Membership.Permission.CHANGE_TASK
     )
-    if "status" in changes and not may_set_status:
+    # The rest of the task is the lead's alone, and the report the assignee's.
+    if set(changes) - {"status", "report"} and not may_edit:
+        raise HttpError(403, "Only the project lead can edit a task.")
+    if "report" in changes and not may_say:
+        raise HttpError(403, "Only the assignee writes the report.")
+    if "status" in changes and not (may_edit or may_say):
         raise HttpError(403, "Only the assignee or the project lead can set a status.")
+    # A task the assignee finishes carries its report.
+    finished = changes.get("status", task.status) == Task.Status.DONE
+    if may_say and not may_edit and finished and not changes.get("report", task.report):
+        raise DjangoValidationError({"report": ["A finished task needs its report."]})
     for field, value in changes.items():
         setattr(task, field, value)
+    saved = list(changes)
+    # A report carries the moment it was written; emptied, it takes it along.
+    if "report" in changes:
+        task.report_at = timezone.now() if task.report else None
+        saved.append("report_at")
     try:
         # updated_at moves only when it is named here; it makes the change an activity.
-        task.save(update_fields=[*changes, "updated_at"])
+        task.save(update_fields=[*saved, "updated_at"])
     except DjangoValidationError as exc:
         raise renamed_validation_error(exc, {"assignee": "assignee_id"}) from None
     return task
+
+
+@projects_router.post(
+    "/{project_id}/tasks/{task_id}/review", response=schemas.TaskOut
+)
+def send_task_for_review(request, project_id: int, task_id: int):
+    """The assignee hands a finished task to the lead, who then finds it waiting."""
+    membership = acting_membership(request, project_id)
+    try:
+        task = Task.objects.select_related("assignee").get(
+            pk=task_id, project_id=project_id
+        )
+    except Task.DoesNotExist:
+        raise HttpError(404, "Task not found.") from None
+    # Sending is working on the task, which a viewer may not, and only the
+    # assignee speaks for the work.
+    if task.assignee_id != request.auth.pk or not membership.has_perm(
+        Membership.Permission.CHANGE_TASK
+    ):
+        raise HttpError(403, "Only the assignee can send a task for review.")
+    if task.status != Task.Status.DONE:
+        raise HttpError(409, "Finish the task before sending it for review.")
+    if task.review_requested_at is not None:
+        # It is already waiting; the first moment stays.
+        return task
+    if not task.report:
+        raise HttpError(409, "The task has no report yet.")
+    task.review_requested_at = timezone.now()
+    # updated_at moves only when it is named here; it makes the sending an activity.
+    task.save(update_fields=["review_requested_at", "updated_at"])
+    return task
+
+
+@projects_router.post(
+    "/{project_id}/tasks/{task_id}/review/decision", response=schemas.TaskOut
+)
+def decide_about_task(
+    request, project_id: int, task_id: int, payload: schemas.TaskDecisionIn
+):
+    """The lead's answer to a task that waits: approved, or returned for correction."""
+    membership = acting_membership(request, project_id)
+    try:
+        task = Task.objects.select_related("assignee").get(
+            pk=task_id, project_id=project_id
+        )
+    except Task.DoesNotExist:
+        raise HttpError(404, "Task not found.") from None
+    if not membership.has_perm(Membership.Permission.REVIEW_TASK):
+        raise HttpError(403, "Only the project lead can decide about a sent task.")
+    if task.review_requested_at is None:
+        raise HttpError(409, "The task was not sent for review.")
+    returned = payload.decision == Task.Review.RETURNED
+    if returned and not payload.comment:
+        raise DjangoValidationError({"comment": ["Say what has to be corrected."]})
+    task.review_requested_at = None
+    task.review_decision = payload.decision
+    task.review_decided_at = timezone.now()
+    fields = [
+        "review_requested_at",
+        "review_decision",
+        "review_decided_at",
+        # updated_at moves only when it is named here; the decision is an activity.
+        "updated_at",
+    ]
+    if returned:
+        # A task that comes back is worked on again.
+        task.status = Task.Status.IN_PROGRESS
+        fields.append("status")
+    # The decision and the note that belongs to it go together.
+    with transaction.atomic():
+        task.save(update_fields=fields)
+        if payload.comment:
+            TaskComment.objects.create(
+                task=task, author=request.auth, text=payload.comment
+            )
+    return task
+
+
+@projects_router.get(
+    "/{project_id}/tasks/{task_id}/comments", response=list[schemas.TaskCommentOut]
+)
+def list_task_comments(request, project_id: int, task_id: int):
+    _, requester = visible_project(request, project_id)
+    try:
+        task = Task.objects.get(pk=task_id, project_id=project_id)
+    except Task.DoesNotExist:
+        raise HttpError(404, "Task not found.") from None
+    comments = TaskComment.objects.filter(task=task).select_related("author")
+    rows = [
+        schemas.TaskCommentOut.model_validate(comment).model_dump()
+        for comment in comments
+    ]
+    if requester is None:
+        # A lead who is not in the project does not get the authors' emails.
+        return without_emails(rows, "author")
+    return rows
+
+
+@projects_router.post(
+    "/{project_id}/tasks/{task_id}/comments", response={201: schemas.TaskCommentOut}
+)
+def add_task_comment(
+    request, project_id: int, task_id: int, payload: schemas.TaskCommentIn
+):
+    """Says something about a task; whoever may work on tasks in the project may."""
+    membership = acting_membership(request, project_id)
+    try:
+        task = Task.objects.get(pk=task_id, project_id=project_id)
+    except Task.DoesNotExist:
+        raise HttpError(404, "Task not found.") from None
+    if not membership.has_perm(Membership.Permission.CHANGE_TASK):
+        raise HttpError(403, "Only participants can comment on a task.")
+    # A comment is something that happened in the task, and so in the project.
+    with transaction.atomic():
+        comment = TaskComment.objects.create(
+            task=task, author=request.auth, text=payload.text
+        )
+        Task.objects.filter(pk=task.pk).update(updated_at=timezone.now())
+    # Set by hand, so that the answer does not ask for the author again.
+    comment.author = request.auth
+    return 201, comment
 
 
 @projects_router.delete("/{project_id}/tasks/{task_id}", response={204: None})
@@ -543,6 +720,178 @@ def delete_task(request, project_id: int, task_id: int):
     # Deleting a task is something that happened in the project.
     with transaction.atomic():
         task.delete()
+        Project.objects.filter(pk=project_id).update(updated_at=timezone.now())
+    return 204, None
+
+
+@projects_router.get("/{project_id}/reports", response=schemas.ReportsOut)
+def list_reports(request, project_id: int):
+    """The lead's overview of the reports in a project: the tasks that wait for
+    their decision, oldest first, and the latest report of every participant."""
+    _, requester = visible_project(request, project_id)
+    waiting = [
+        {
+            "task_id": task.pk,
+            "title": task.title,
+            "assignee": (
+                schemas.UserOut.model_validate(task.assignee).model_dump()
+                if task.assignee
+                else None
+            ),
+            "report": task.report,
+            "review_requested_at": task.review_requested_at,
+        }
+        for task in (
+            Task.objects.filter(
+                project_id=project_id, review_requested_at__isnull=False
+            )
+            .select_related("assignee")
+            .order_by("review_requested_at", "pk")
+        )
+    ]
+    # Who has reported how many tasks, and which report is their latest.
+    latest = {}
+    reported = {}
+    for task in Task.objects.filter(
+        project_id=project_id, report_at__isnull=False
+    ).order_by("assignee_id", "-report_at", "-pk"):
+        reported[task.assignee_id] = reported.get(task.assignee_id, 0) + 1
+        latest.setdefault(task.assignee_id, task)
+    plates = member_task_counts(project_id)
+    participants = []
+    # In the order of the members list.
+    for member in (
+        Membership.objects.filter(project_id=project_id)
+        .select_related("user")
+        .order_by("user__username")
+    ):
+        newest = latest.get(member.user_id)
+        participants.append(
+            {
+                **schemas.MembershipOut.model_validate(member).model_dump(),
+                "task_count": plates[member.user_id][0]
+                if member.user_id in plates
+                else 0,
+                "reported_tasks": reported.get(member.user_id, 0),
+                "latest_report": (
+                    schemas.LatestReportOut(
+                        task_id=newest.pk,
+                        title=newest.title,
+                        status=newest.status,
+                        review_requested_at=newest.review_requested_at,
+                        review_decision=newest.review_decision,
+                        report=newest.report,
+                        report_at=newest.report_at,
+                    ).model_dump()
+                    if newest is not None
+                    else None
+                ),
+            }
+        )
+    if requester is None:
+        # A lead who is not in the project does not get the assignees' emails.
+        waiting = without_emails(waiting, "assignee")
+        participants = without_emails(participants, "user")
+    return {"waiting": waiting, "participants": participants}
+
+
+@projects_router.get(
+    "/{project_id}/checkpoints", response=list[schemas.CheckpointOut]
+)
+def list_checkpoints(request, project_id: int):
+    """The checkpoints of a project by their deadlines, the ones without last."""
+    _, requester = visible_project(request, project_id)
+    checkpoints = [
+        checkpoint_details(checkpoint, checkpoint.tasks.all())
+        for checkpoint in (
+            Checkpoint.objects.filter(project_id=project_id)
+            .select_related("responsible")
+            .prefetch_related(
+                Prefetch("tasks", queryset=Task.objects.order_by("created_at", "pk"))
+            )
+            .order_by(F("due_date").asc(nulls_last=True), "title", "pk")
+        )
+    ]
+    # A lead who is not in the project does not get the emails.
+    return (
+        checkpoints if requester is not None else without_emails(checkpoints, "responsible")
+    )
+
+
+@projects_router.post(
+    "/{project_id}/checkpoints", response={201: schemas.CheckpointOut}
+)
+def create_checkpoint(request, project_id: int, payload: schemas.CheckpointIn):
+    membership = acting_membership(request, project_id)
+    if not membership.has_perm(Membership.Permission.MANAGE_CHECKPOINTS):
+        raise HttpError(403, "Only the project lead can add a checkpoint.")
+    fields = payload.model_dump()
+    tasks = tasks_of_project(project_id, fields.pop("task_ids"))
+    # Checkpoint.save() enforces the responsible rule; its error becomes a 422.
+    try:
+        with transaction.atomic():
+            checkpoint = Checkpoint.objects.create(project_id=project_id, **fields)
+            checkpoint.tasks.set(tasks)
+    except DjangoValidationError as exc:
+        raise renamed_validation_error(exc, {"responsible": "responsible_id"}) from None
+    return 201, checkpoint_details(checkpoint, tasks)
+
+
+@projects_router.patch(
+    "/{project_id}/checkpoints/{checkpoint_id}", response=schemas.CheckpointOut
+)
+def update_checkpoint(
+    request, project_id: int, checkpoint_id: int, payload: schemas.CheckpointUpdateIn
+):
+    membership = acting_membership(request, project_id)
+    if not membership.has_perm(Membership.Permission.MANAGE_CHECKPOINTS):
+        raise HttpError(403, "Only the project lead can edit a checkpoint.")
+    try:
+        checkpoint = Checkpoint.objects.select_related("responsible").get(
+            pk=checkpoint_id, project_id=project_id
+        )
+    except Checkpoint.DoesNotExist:
+        raise HttpError(404, "Checkpoint not found.") from None
+    # Only what was sent is changed, so the responsible person, the date and
+    # the tasks may be emptied; the name, the expected result and the status cannot.
+    changes = payload.model_dump(exclude_unset=True)
+    if not changes:
+        raise HttpError(400, "Nothing to change.")
+    for field in ("title", "expected_result", "status"):
+        if field in changes and changes[field] is None:
+            raise DjangoValidationError({field: ["This field cannot be null."]})
+    tasks = None
+    if "task_ids" in changes:
+        tasks = tasks_of_project(project_id, changes.pop("task_ids") or [])
+    for field, value in changes.items():
+        setattr(checkpoint, field, value)
+    try:
+        with transaction.atomic():
+            # updated_at moves only when it is named here; it makes the change an activity.
+            checkpoint.save(update_fields=[*changes, "updated_at"])
+            if tasks is not None:
+                checkpoint.tasks.set(tasks)
+    except DjangoValidationError as exc:
+        raise renamed_validation_error(exc, {"responsible": "responsible_id"}) from None
+    return checkpoint_details(
+        checkpoint, tasks if tasks is not None else checkpoint.tasks.all()
+    )
+
+
+@projects_router.delete(
+    "/{project_id}/checkpoints/{checkpoint_id}", response={204: None}
+)
+def delete_checkpoint(request, project_id: int, checkpoint_id: int):
+    membership = acting_membership(request, project_id)
+    if not membership.has_perm(Membership.Permission.MANAGE_CHECKPOINTS):
+        raise HttpError(403, "Only the project lead can delete a checkpoint.")
+    try:
+        checkpoint = Checkpoint.objects.get(pk=checkpoint_id, project_id=project_id)
+    except Checkpoint.DoesNotExist:
+        raise HttpError(404, "Checkpoint not found.") from None
+    # The tasks stay; deleting a checkpoint is something that happened in the project.
+    with transaction.atomic():
+        checkpoint.delete()
         Project.objects.filter(pk=project_id).update(updated_at=timezone.now())
     return 204, None
 
