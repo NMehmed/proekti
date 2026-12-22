@@ -226,6 +226,10 @@ class SchemaTests(TestCase):
                 },
                 "created_at": api_timestamp(task.created_at),
                 "updated_at": api_timestamp(task.updated_at),
+                "review_requested_at": None,
+                "review_decision": "",
+                "review_decided_at": None,
+                "report": "",
             },
         )
 

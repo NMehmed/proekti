@@ -92,6 +92,27 @@ export interface Task {
   assignee: User | null
   created_at: string
   updated_at: string
+  // Set once the assignee has sent the finished task to the lead for review.
+  review_requested_at: string | null
+  // What the lead last decided about a sent task; '' before any decision.
+  review_decision: '' | 'approved' | 'returned'
+  review_decided_at: string | null
+  // What the assignee wrote about how the task was done; '' until they do.
+  report: string
+}
+
+export interface TaskDecisionInput {
+  decision: 'approved' | 'returned'
+  // What has to be corrected; a return cannot go without it.
+  comment?: string
+}
+
+export interface TaskComment {
+  id: number
+  task_id: number
+  author: User
+  text: string
+  created_at: string
 }
 
 export interface ProjectInput {
@@ -138,4 +159,6 @@ export interface TaskUpdateInput {
   assignee_id?: number | null
   status?: TaskStatus
   due_date?: string | null
+  // The assignee's account of how the task was done.
+  report?: string
 }
