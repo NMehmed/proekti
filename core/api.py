@@ -3,7 +3,7 @@ from datetime import date
 from django.contrib.auth import authenticate, get_user_model, login, logout
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Max, Q
+from django.db.models import Count, F, Max, Prefetch, Q
 from django.middleware.csrf import get_token
 from django.utils import timezone
 from ninja import NinjaAPI, Router
@@ -12,7 +12,7 @@ from ninja.security import django_auth
 from ninja.utils import check_csrf
 
 from . import login_attempts, schemas
-from .models import Membership, Project, Task, TaskComment
+from .models import Checkpoint, Membership, Project, Task, TaskComment
 
 User = get_user_model()
 
@@ -135,11 +135,51 @@ def member_details(membership: Membership, plate=None) -> dict:
     }
 
 
+def tasks_of_project(project_id: int, task_ids) -> list[Task]:
+    """The tasks named, which all have to belong to the project; they come in
+    the order of the task list."""
+    wanted = list(dict.fromkeys(task_ids))
+    tasks = list(
+        Task.objects.filter(pk__in=wanted, project_id=project_id).order_by(
+            "created_at", "pk"
+        )
+    )
+    if len(tasks) != len(wanted):
+        raise DjangoValidationError(
+            {"task_ids": ["The tasks must belong to this project."]}
+        )
+    return tasks
+
+
+def checkpoint_details(checkpoint: Checkpoint, tasks=None) -> dict:
+    """A checkpoint as the project page shows it: its tasks and how far they are."""
+    tasks = list(checkpoint.tasks.all() if tasks is None else tasks)
+    done = sum(task.status == Task.Status.DONE for task in tasks)
+    return {
+        "id": checkpoint.pk,
+        "project_id": checkpoint.project_id,
+        "title": checkpoint.title,
+        "expected_result": checkpoint.expected_result,
+        "responsible": (
+            schemas.UserOut.model_validate(checkpoint.responsible).model_dump()
+            if checkpoint.responsible_id
+            else None
+        ),
+        "due_date": checkpoint.due_date,
+        "status": checkpoint.status,
+        "tasks": [
+            {"id": task.pk, "title": task.title, "status": task.status} for task in tasks
+        ],
+        "done_tasks": done,
+        "progress": share_in_percent(done, len(tasks)),
+    }
+
+
 def project_last_activity(project_ids) -> dict:
     """When something last happened in each project, by id.
 
-    That is the project's own last save, or else a task being made or changed,
-    or else a participant being added.
+    That is the project's own last save, or else a task or a checkpoint being made
+    or changed, or else a participant being added.
 
     Deleting is not seen here, because the row is gone; so every endpoint that
     deletes something in a project touches the project's own updated_at.
@@ -147,7 +187,11 @@ def project_last_activity(project_ids) -> dict:
     latest = dict(
         Project.objects.filter(pk__in=project_ids).values_list("pk", "updated_at")
     )
-    for model, moment in ((Task, "updated_at"), (Membership, "created_at")):
+    for model, moment in (
+        (Task, "updated_at"),
+        (Checkpoint, "updated_at"),
+        (Membership, "created_at"),
+    ):
         for project_id, happened in (
             model.objects.filter(project_id__in=project_ids)
             .values_list("project_id")
@@ -749,6 +793,107 @@ def list_reports(request, project_id: int):
         waiting = without_emails(waiting, "assignee")
         participants = without_emails(participants, "user")
     return {"waiting": waiting, "participants": participants}
+
+
+@projects_router.get(
+    "/{project_id}/checkpoints", response=list[schemas.CheckpointOut]
+)
+def list_checkpoints(request, project_id: int):
+    """The checkpoints of a project by their deadlines, the ones without last."""
+    _, requester = visible_project(request, project_id)
+    checkpoints = [
+        checkpoint_details(checkpoint, checkpoint.tasks.all())
+        for checkpoint in (
+            Checkpoint.objects.filter(project_id=project_id)
+            .select_related("responsible")
+            .prefetch_related(
+                Prefetch("tasks", queryset=Task.objects.order_by("created_at", "pk"))
+            )
+            .order_by(F("due_date").asc(nulls_last=True), "title", "pk")
+        )
+    ]
+    # A lead who is not in the project does not get the emails.
+    return (
+        checkpoints if requester is not None else without_emails(checkpoints, "responsible")
+    )
+
+
+@projects_router.post(
+    "/{project_id}/checkpoints", response={201: schemas.CheckpointOut}
+)
+def create_checkpoint(request, project_id: int, payload: schemas.CheckpointIn):
+    membership = acting_membership(request, project_id)
+    if not membership.has_perm(Membership.Permission.MANAGE_CHECKPOINTS):
+        raise HttpError(403, "Only the project lead can add a checkpoint.")
+    fields = payload.model_dump()
+    tasks = tasks_of_project(project_id, fields.pop("task_ids"))
+    # Checkpoint.save() enforces the responsible rule; its error becomes a 422.
+    try:
+        with transaction.atomic():
+            checkpoint = Checkpoint.objects.create(project_id=project_id, **fields)
+            checkpoint.tasks.set(tasks)
+    except DjangoValidationError as exc:
+        raise renamed_validation_error(exc, {"responsible": "responsible_id"}) from None
+    return 201, checkpoint_details(checkpoint, tasks)
+
+
+@projects_router.patch(
+    "/{project_id}/checkpoints/{checkpoint_id}", response=schemas.CheckpointOut
+)
+def update_checkpoint(
+    request, project_id: int, checkpoint_id: int, payload: schemas.CheckpointUpdateIn
+):
+    membership = acting_membership(request, project_id)
+    if not membership.has_perm(Membership.Permission.MANAGE_CHECKPOINTS):
+        raise HttpError(403, "Only the project lead can edit a checkpoint.")
+    try:
+        checkpoint = Checkpoint.objects.select_related("responsible").get(
+            pk=checkpoint_id, project_id=project_id
+        )
+    except Checkpoint.DoesNotExist:
+        raise HttpError(404, "Checkpoint not found.") from None
+    # Only what was sent is changed, so the responsible person, the date and
+    # the tasks may be emptied; the name, the expected result and the status cannot.
+    changes = payload.model_dump(exclude_unset=True)
+    if not changes:
+        raise HttpError(400, "Nothing to change.")
+    for field in ("title", "expected_result", "status"):
+        if field in changes and changes[field] is None:
+            raise DjangoValidationError({field: ["This field cannot be null."]})
+    tasks = None
+    if "task_ids" in changes:
+        tasks = tasks_of_project(project_id, changes.pop("task_ids") or [])
+    for field, value in changes.items():
+        setattr(checkpoint, field, value)
+    try:
+        with transaction.atomic():
+            # updated_at moves only when it is named here; it makes the change an activity.
+            checkpoint.save(update_fields=[*changes, "updated_at"])
+            if tasks is not None:
+                checkpoint.tasks.set(tasks)
+    except DjangoValidationError as exc:
+        raise renamed_validation_error(exc, {"responsible": "responsible_id"}) from None
+    return checkpoint_details(
+        checkpoint, tasks if tasks is not None else checkpoint.tasks.all()
+    )
+
+
+@projects_router.delete(
+    "/{project_id}/checkpoints/{checkpoint_id}", response={204: None}
+)
+def delete_checkpoint(request, project_id: int, checkpoint_id: int):
+    membership = acting_membership(request, project_id)
+    if not membership.has_perm(Membership.Permission.MANAGE_CHECKPOINTS):
+        raise HttpError(403, "Only the project lead can delete a checkpoint.")
+    try:
+        checkpoint = Checkpoint.objects.get(pk=checkpoint_id, project_id=project_id)
+    except Checkpoint.DoesNotExist:
+        raise HttpError(404, "Checkpoint not found.") from None
+    # The tasks stay; deleting a checkpoint is something that happened in the project.
+    with transaction.atomic():
+        checkpoint.delete()
+        Project.objects.filter(pk=project_id).update(updated_at=timezone.now())
+    return 204, None
 
 
 api.add_router("/auth", auth_router)

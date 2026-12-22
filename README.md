@@ -59,6 +59,8 @@ The person a task is assigned to writes its report, saying how it was done, and 
 
 Every project lead sees an overview of the reports in a project, „Отчети“: the tasks that wait for the lead's decision, oldest first, and the latest report of every participant. A participant who has tasks in the project and no report is marked „Без отчет“. A lead who is only looking into the project sees the same overview, with the emails left out.
 
+Only the lead of a project makes, changes and deletes its checkpoints; everybody who sees the project reads them. A checkpoint has a name, an expected result, a responsible participant, a deadline and tasks of the project linked to it. Its status is the lead's word alone: „Недовършена“, „Завършена“ or „Просрочена“. A deadline that passes changes nothing. A participant who leaves the project is cleared from the checkpoints they were responsible for, and deleting a checkpoint keeps its tasks.
+
 Only project leads can create projects. An administrator marks them in the Django admin: open `Users`, open the user, tick "Is project lead" and save. The first administrator is made with `venv/Scripts/python manage.py createsuperuser`.
 
 Five wrong passwords in a row lock a username for 15 minutes. The limits are `LOGIN_FAILURE_LIMIT` and `LOGIN_FAILURE_WINDOW` in `config/settings.py`. The count is kept in the cache, so servers running several processes need a cache they share.

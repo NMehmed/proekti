@@ -30,6 +30,7 @@ import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom'
 import * as api from '../api/endpoints'
 import { errorMessage } from '../api/client'
 import type {
+  Checkpoint,
   MemberDetails,
   MemberStatus,
   Membership,
@@ -39,6 +40,9 @@ import type {
 } from '../api/types'
 import { useLoad } from '../api/useLoad'
 import { useAuth } from '../auth/authContext'
+import { CheckpointDeleteDialog } from '../components/CheckpointDeleteDialog'
+import { CheckpointDialog } from '../components/CheckpointDialog'
+import { CheckpointsCard } from '../components/CheckpointsCard'
 import { MemberAddDialog } from '../components/MemberAddDialog'
 import { MemberDetailsDialog } from '../components/MemberDetailsDialog'
 import { MemberRemoveDialog } from '../components/MemberRemoveDialog'
@@ -114,6 +118,11 @@ export function ProjectPage() {
   const [statusError, setStatusError] = useState('')
   const [editing, setEditing] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  // True while the lead is making a new checkpoint; the others are the
+  // checkpoint being changed and the one about to be deleted.
+  const [creatingCheckpoint, setCreatingCheckpoint] = useState(false)
+  const [editingCheckpoint, setEditingCheckpoint] = useState<Checkpoint | null>(null)
+  const [deletingCheckpoint, setDeletingCheckpoint] = useState<Checkpoint | null>(null)
   // The participant the lead is about to remove; null when nobody is.
   const [removing, setRemoving] = useState<Membership | null>(null)
   // The participant whose details the lead is looking at; null when nobody is.
@@ -130,6 +139,7 @@ export function ProjectPage() {
         api.listMembers(id),
         api.listTasks(id),
         api.listReports(id),
+        api.listCheckpoints(id),
       ]),
     [id],
   )
@@ -139,6 +149,7 @@ export function ProjectPage() {
   const members = data?.[1]
   const tasks = data?.[2]
   const reports = data?.[3]
+  const checkpoints = data?.[4]
   // Only the project's own lead changes or deletes it and hands out its tasks.
   // A lead who is not in the project may look, but not act: the role is null then.
   const ownsProject = project?.role === 'owner'
@@ -185,7 +196,8 @@ export function ProjectPage() {
     }
   }
 
-  // A task pressed on the reports is read in its window, as from the task list.
+  // A task pressed on a checkpoint or on the reports is read in its window,
+  // as from the task list.
   function openTask(taskId: number) {
     const task = tasks?.find((candidate) => candidate.id === taskId)
     if (task) setViewingTask(task)
@@ -492,6 +504,18 @@ export function ProjectPage() {
         </Box>
       )}
 
+      {/* Everybody who sees the project reads its stages; only its own lead makes them. */}
+      {project && checkpoints && (
+        <CheckpointsCard
+          checkpoints={checkpoints}
+          canManage={ownsProject}
+          onCreate={() => setCreatingCheckpoint(true)}
+          onChange={setEditingCheckpoint}
+          onDelete={setDeletingCheckpoint}
+          onOpenTask={openTask}
+        />
+      )}
+
       {/* The overview of the reports is for leads: the project's own and one looking in. */}
       {project && tasks && reports && user?.is_project_lead && (
         <ProjectReports reports={reports} onOpenTask={openTask} />
@@ -551,6 +575,29 @@ export function ProjectPage() {
             onSaved={reload}
           />
         ))}
+      {(creatingCheckpoint || editingCheckpoint) && (
+        <CheckpointDialog
+          projectId={id}
+          checkpoint={editingCheckpoint}
+          members={members ?? []}
+          tasks={tasks ?? []}
+          onClose={() => {
+            setCreatingCheckpoint(false)
+            setEditingCheckpoint(null)
+          }}
+          onSaved={reload}
+        />
+      )}
+      {deletingCheckpoint && (
+        <CheckpointDeleteDialog
+          checkpoint={deletingCheckpoint}
+          onClose={() => setDeletingCheckpoint(null)}
+          onDeleted={() => {
+            setDeletingCheckpoint(null)
+            reload()
+          }}
+        />
+      )}
       {editing && project && (
         <ProjectEditDialog
           project={project}

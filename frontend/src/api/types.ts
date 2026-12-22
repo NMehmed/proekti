@@ -142,6 +142,42 @@ export interface Reports {
   participants: ParticipantReports[]
 }
 
+// Said by the lead alone; a deadline that passes does not change it.
+export type CheckpointStatus = 'unfinished' | 'finished' | 'overdue'
+
+// A task on a checkpoint, as far as the checkpoint shows it.
+export interface CheckpointTask {
+  id: number
+  title: string
+  status: TaskStatus
+}
+
+// A stage of a project: what it is to produce, who answers for it, by when,
+// and the tasks that belong to it.
+export interface Checkpoint {
+  id: number
+  project_id: number
+  title: string
+  expected_result: string
+  responsible: User | null
+  due_date: string | null
+  status: CheckpointStatus
+  tasks: CheckpointTask[]
+  done_tasks: number
+  // The share of its tasks that are finished, in whole percent.
+  progress: number
+}
+
+// What the lead says about a checkpoint when making or changing it.
+export interface CheckpointInput {
+  title: string
+  expected_result: string
+  responsible_id: number | null
+  due_date: string | null
+  status: CheckpointStatus
+  task_ids: number[]
+}
+
 export interface TaskDecisionInput {
   decision: 'approved' | 'returned'
   // What has to be corrected; a return cannot go without it.

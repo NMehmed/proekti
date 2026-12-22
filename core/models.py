@@ -96,10 +96,11 @@ class Membership(models.Model):
         CHANGE_TASK = "change_task", "Change task"
         DELETE_TASK = "delete_task", "Delete task"
         REVIEW_TASK = "review_task", "Review task"
+        MANAGE_CHECKPOINTS = "manage_checkpoints", "Manage checkpoints"
 
     # One place says what a role may do, and the endpoints ask only this table:
-    # the lead alone changes the project, its participants and its tasks,
-    # and whoever does a task says how far it is.
+    # the lead alone changes the project, its participants, its tasks and its
+    # checkpoints, and whoever does a task says how far it is.
     ROLE_PERMISSIONS = {
         Role.OWNER: frozenset(Permission),
         Role.ADMIN: frozenset(
@@ -285,9 +286,80 @@ class TaskComment(models.Model):
         return f"{self.author} on {self.task}"
 
 
+class Checkpoint(models.Model):
+    """A stage of a project: what it is to produce, who answers for it, by when,
+    and the tasks that belong to it."""
+
+    class Status(models.TextChoices):
+        UNFINISHED = "unfinished", "Unfinished"
+        FINISHED = "finished", "Finished"
+        OVERDUE = "overdue", "Overdue"
+
+    title = models.CharField(max_length=200)
+    # What the stage is meant to produce.
+    expected_result = models.TextField(blank=True)
+    project = models.ForeignKey(
+        Project, on_delete=models.CASCADE, related_name="checkpoints"
+    )
+    # A participant of the project, answerable for the stage; may be left empty.
+    responsible = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="checkpoints",
+    )
+    due_date = models.DateField(null=True, blank=True)
+    # Said by the lead alone; a deadline that passes does not change it.
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.UNFINISHED
+    )
+    tasks = models.ManyToManyField(Task, blank=True, related_name="checkpoints")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            # Spelled out like Membership's role check; test_models keeps them in sync.
+            models.CheckConstraint(
+                condition=models.Q(status__in=["unfinished", "finished", "overdue"]),
+                name="checkpoint_status_valid",
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        self._check_responsible_is_member()
+
+    def save(self, *args, **kwargs):
+        # Validation doesn't run on save, so the rule is applied here too.
+        self._check_responsible_is_member()
+        super().save(*args, **kwargs)
+
+    def _check_responsible_is_member(self):
+        """A responsible person has to be a member of the checkpoint's project."""
+        if (
+            self.responsible_id is not None
+            and self.project_id is not None
+            and not Membership.objects.filter(
+                project_id=self.project_id, user_id=self.responsible_id
+            ).exists()
+        ):
+            raise ValidationError(
+                {"responsible": "The responsible person must be a member of the project."}
+            )
+
+    def __str__(self):
+        return self.title
+
+
 @receiver(post_delete, sender=Membership)
 def unassign_leaving_member(instance, using, **kwargs):
-    """Keep the assignee rule true when a member leaves a project."""
+    """Keep the assignee rule true when a member leaves a project, and the same
+    rule for the stages they were answerable for: those stay without a person."""
     Task.objects.using(using).filter(
         project_id=instance.project_id, assignee_id=instance.user_id
     ).update(assignee=None)
+    Checkpoint.objects.using(using).filter(
+        project_id=instance.project_id, responsible_id=instance.user_id
+    ).update(responsible=None)

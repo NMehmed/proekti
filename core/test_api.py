@@ -6,7 +6,7 @@ from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.test import Client, TestCase
 
-from .models import Membership, Project, Task, TaskComment
+from .models import Checkpoint, Membership, Project, Task, TaskComment
 
 User = get_user_model()
 
@@ -2120,3 +2120,368 @@ class ProjectApiTests(TestCase):
         self.assertEqual(
             self.project.memberships.get(user=self.member).responsibilities, "Front end"
         )
+
+    def checkpoints_url(self, project=None):
+        return f"/api/projects/{(project or self.project).pk}/checkpoints"
+
+    def checkpoint_url(self, checkpoint):
+        return f"{self.checkpoints_url()}/{checkpoint.pk}"
+
+    def patch_checkpoint(self, checkpoint, payload):
+        return self.client.patch(
+            self.checkpoint_url(checkpoint), payload, content_type="application/json"
+        )
+
+    def test_the_lead_adds_a_checkpoint(self):
+        spec = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        build = Task.objects.create(project=self.project, title="Build", status="done")
+        self.login_as(self.owner)
+        response = self.post(
+            self.checkpoints_url(),
+            {
+                "title": "Planning",
+                "expected_result": "An agreed plan",
+                "responsible_id": self.admin.pk,
+                "due_date": "2026-12-31",
+                "task_ids": [spec.pk, build.pk],
+            },
+        )
+        checkpoint = Checkpoint.objects.get(title="Planning")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(
+            response.json(),
+            {
+                "id": checkpoint.pk,
+                "project_id": self.project.pk,
+                "title": "Planning",
+                "expected_result": "An agreed plan",
+                "responsible": user_json(self.admin),
+                "due_date": "2026-12-31",
+                # It starts unfinished, whoever makes it and whatever its deadline.
+                "status": "unfinished",
+                "tasks": [
+                    {"id": spec.pk, "title": "Spec", "status": "todo"},
+                    {"id": build.pk, "title": "Build", "status": "done"},
+                ],
+                "done_tasks": 1,
+                "progress": 50,
+            },
+        )
+
+    def test_a_new_checkpoint_needs_only_a_name(self):
+        self.login_as(self.owner)
+        response = self.post(self.checkpoints_url(), {"title": "Planning"})
+        data = response.json()
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(
+            (
+                data["expected_result"],
+                data["responsible"],
+                data["due_date"],
+                data["status"],
+                data["tasks"],
+                data["done_tasks"],
+                data["progress"],
+            ),
+            ("", None, None, "unfinished", [], 0, 0),
+        )
+
+    def test_a_passed_deadline_does_not_make_a_checkpoint_overdue(self):
+        # The deadline went by a week ago, and the lead has said nothing yet.
+        last_week = (date.today() - timedelta(days=7)).isoformat()
+        self.login_as(self.owner)
+        self.post(self.checkpoints_url(), {"title": "Planning", "due_date": last_week})
+        self.assertEqual(Checkpoint.objects.get(title="Planning").status, "unfinished")
+        # Overdue is the lead's own word, and so is finished.
+        checkpoint = Checkpoint.objects.get(title="Planning")
+        self.assertEqual(
+            self.patch_checkpoint(checkpoint, {"status": "overdue"}).json()["status"],
+            "overdue",
+        )
+        self.assertEqual(
+            self.patch_checkpoint(checkpoint, {"status": "finished"}).json()["status"],
+            "finished",
+        )
+
+    def test_only_the_lead_adds_checkpoints(self):
+        for user, expected in (
+            (self.admin, 403),
+            (self.member, 403),
+            (self.viewer, 403),
+            (self.outsider, 403),
+            (self.stranger, 404),
+        ):
+            with self.subTest(user=user.username):
+                self.login_as(user)
+                response = self.post(self.checkpoints_url(), {"title": "Planning"})
+                self.assertEqual(response.status_code, expected)
+        anonymous = Client().post(
+            self.checkpoints_url(), {"title": "Planning"}, content_type="application/json"
+        )
+        self.assertEqual(anonymous.status_code, 401)
+        self.assertFalse(Checkpoint.objects.exists())
+
+    def test_rejects_a_responsible_person_outside_the_project(self):
+        self.login_as(self.owner)
+        response = self.post(
+            self.checkpoints_url(),
+            {"title": "Planning", "responsible_id": self.outsider.pk},
+        )
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(
+            response.json(),
+            {
+                "detail": [
+                    {
+                        "type": "value_error",
+                        "loc": ["body", "payload", "responsible_id"],
+                        "msg": "The responsible person must be a member of the project.",
+                    }
+                ]
+            },
+        )
+        self.assertFalse(Checkpoint.objects.exists())
+
+    def test_rejects_tasks_of_another_project(self):
+        here = Task.objects.create(project=self.project, title="Spec")
+        elsewhere = Task.objects.create(project=self.other, title="Build")
+        self.login_as(self.owner)
+        for task_ids in ([here.pk, elsewhere.pk], [elsewhere.pk]):
+            with self.subTest(task_ids=task_ids):
+                response = self.post(
+                    self.checkpoints_url(), {"title": "Planning", "task_ids": task_ids}
+                )
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(
+                    response.json()["detail"][0]["loc"], ["body", "payload", "task_ids"]
+                )
+        self.assertFalse(Checkpoint.objects.exists())
+
+    def test_rejects_an_invalid_checkpoint(self):
+        self.login_as(self.owner)
+        for payload in (
+            {"title": ""},
+            {"title": "   "},
+            {"title": "x" * 201},
+            {"title": "Planning", "status": "later"},
+            {"title": "Planning", "due_date": "not-a-date"},
+        ):
+            with self.subTest(payload=payload):
+                response = self.post(self.checkpoints_url(), payload)
+                self.assertEqual(response.status_code, 422)
+        self.assertFalse(Checkpoint.objects.exists())
+
+    def test_checkpoints_are_listed_by_deadline(self):
+        today = date.today()
+        week = timedelta(days=7)
+        late = Checkpoint.objects.create(
+            project=self.project, title="Delivery", due_date=today + 3 * week
+        )
+        design = Checkpoint.objects.create(
+            project=self.project, title="Design", due_date=today + week
+        )
+        # The same day as another checkpoint: the name decides between them.
+        approval = Checkpoint.objects.create(
+            project=self.project, title="Approval", due_date=today + week
+        )
+        undated = Checkpoint.objects.create(project=self.project, title="Follow-up")
+        Checkpoint.objects.create(project=self.other, title="Elsewhere")
+        self.login_as(self.viewer)
+        response = self.client.get(self.checkpoints_url())
+        self.assertEqual(response.status_code, 200)
+        # The earliest deadline comes first; a checkpoint without one goes last.
+        self.assertEqual(
+            [(row["title"], row["due_date"]) for row in response.json()],
+            [
+                ("Approval", approval.due_date.isoformat()),
+                ("Design", design.due_date.isoformat()),
+                ("Delivery", late.due_date.isoformat()),
+                ("Follow-up", None),
+            ],
+        )
+
+    def test_who_sees_the_checkpoints(self):
+        self.member.email = "carol@example.com"
+        self.member.save()
+        Checkpoint.objects.create(
+            project=self.project, title="Planning", responsible=self.member
+        )
+        self.login_as(self.viewer)
+        rows = self.client.get(self.checkpoints_url()).json()
+        self.assertEqual(rows[0]["responsible"], user_json(self.member))
+        # A lead who is not in the project does not get the emails.
+        self.login_as(self.outsider)
+        rows = self.client.get(self.checkpoints_url()).json()
+        self.assertEqual(rows[0]["responsible"]["email"], "")
+        self.login_as(self.stranger)
+        self.assertEqual(self.client.get(self.checkpoints_url()).status_code, 404)
+        self.assertEqual(Client().get(self.checkpoints_url()).status_code, 401)
+
+    def test_the_lead_edits_a_checkpoint(self):
+        spec = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        build = Task.objects.create(project=self.project, title="Build", status="done")
+        checkpoint = Checkpoint.objects.create(
+            project=self.project, title="Planning", expected_result="A plan", due_date=DUE
+        )
+        checkpoint.tasks.set([spec])
+        self.login_as(self.owner)
+        response = self.patch_checkpoint(
+            checkpoint,
+            {
+                "title": "Planning and design",
+                "responsible_id": self.admin.pk,
+                "status": "finished",
+                "task_ids": [spec.pk, build.pk],
+            },
+        )
+        checkpoint.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            (checkpoint.title, checkpoint.responsible, checkpoint.status),
+            ("Planning and design", self.admin, "finished"),
+        )
+        # What was left out stays as it was; the tasks are the ones that were sent.
+        data = response.json()
+        self.assertEqual(
+            (data["expected_result"], data["due_date"]), ("A plan", DUE.isoformat())
+        )
+        self.assertEqual([task["id"] for task in data["tasks"]], [spec.pk, build.pk])
+        self.assertEqual((data["done_tasks"], data["progress"]), (1, 50))
+        # The responsible person, the date and the tasks may all be emptied.
+        response = self.patch_checkpoint(
+            checkpoint, {"responsible_id": None, "due_date": None, "task_ids": []}
+        )
+        data = response.json()
+        self.assertEqual(
+            (data["responsible"], data["due_date"], data["tasks"], data["progress"]),
+            (None, None, [], 0),
+        )
+
+    def test_nobody_but_the_lead_edits_a_checkpoint(self):
+        checkpoint = Checkpoint.objects.create(project=self.project, title="Planning")
+        for user, expected in (
+            (self.admin, 403),
+            (self.member, 403),
+            (self.viewer, 403),
+            (self.outsider, 403),
+            (self.stranger, 404),
+        ):
+            with self.subTest(user=user.username):
+                self.login_as(user)
+                response = self.patch_checkpoint(checkpoint, {"title": "No say"})
+                self.assertEqual(response.status_code, expected)
+        anonymous = Client().patch(
+            self.checkpoint_url(checkpoint), {"title": "No say"}, content_type="application/json"
+        )
+        self.assertEqual(anonymous.status_code, 401)
+        checkpoint.refresh_from_db()
+        self.assertEqual(checkpoint.title, "Planning")
+
+    def test_an_edited_checkpoint_keeps_the_rules_of_a_new_one(self):
+        checkpoint = Checkpoint.objects.create(project=self.project, title="Planning")
+        elsewhere = Task.objects.create(project=self.other, title="Build")
+        self.login_as(self.owner)
+        for payload, expected, field in (
+            ({"responsible_id": self.outsider.pk}, 422, "responsible_id"),
+            ({"task_ids": [elsewhere.pk]}, 422, "task_ids"),
+            ({"title": "   "}, 422, "title"),
+            ({"status": "later"}, 422, "status"),
+            ({"title": None}, 422, "title"),
+            ({"expected_result": None}, 422, "expected_result"),
+            ({"status": None}, 422, "status"),
+            ({}, 400, None),
+        ):
+            with self.subTest(payload=payload):
+                response = self.patch_checkpoint(checkpoint, payload)
+                self.assertEqual(response.status_code, expected)
+                if field is not None:
+                    self.assertEqual(
+                        response.json()["detail"][0]["loc"], ["body", "payload", field]
+                    )
+        checkpoint.refresh_from_db()
+        self.assertEqual(
+            (checkpoint.title, checkpoint.responsible, checkpoint.status),
+            ("Planning", None, "unfinished"),
+        )
+        self.assertEqual(list(checkpoint.tasks.all()), [])
+
+    def test_the_lead_deletes_a_checkpoint_and_its_tasks_stay(self):
+        start = datetime(2026, 1, 1, 12, 0, 0, 500000, tzinfo=timezone.utc)
+        Project.objects.filter(pk=self.project.pk).update(updated_at=start)
+        spec = Task.objects.create(project=self.project, title="Spec")
+        checkpoint = Checkpoint.objects.create(project=self.project, title="Planning")
+        checkpoint.tasks.set([spec])
+        self.login_as(self.owner)
+        response = self.client.delete(self.checkpoint_url(checkpoint))
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(Checkpoint.objects.filter(pk=checkpoint.pk).exists())
+        self.assertTrue(Task.objects.filter(pk=spec.pk).exists())
+        # Deleting a checkpoint is something that happened in the project.
+        self.project.refresh_from_db()
+        self.assertGreater(self.project.updated_at, start)
+
+    def test_nobody_but_the_lead_deletes_a_checkpoint(self):
+        checkpoint = Checkpoint.objects.create(project=self.project, title="Planning")
+        for user, expected in (
+            (self.admin, 403),
+            (self.member, 403),
+            (self.viewer, 403),
+            (self.outsider, 403),
+            (self.stranger, 404),
+        ):
+            with self.subTest(user=user.username):
+                self.login_as(user)
+                response = self.client.delete(self.checkpoint_url(checkpoint))
+                self.assertEqual(response.status_code, expected)
+        self.assertEqual(Client().delete(self.checkpoint_url(checkpoint)).status_code, 401)
+        self.assertTrue(Checkpoint.objects.filter(pk=checkpoint.pk).exists())
+
+    def test_a_checkpoint_of_another_project_is_not_found_here(self):
+        elsewhere = Checkpoint.objects.create(project=self.other, title="Build")
+        url = f"{self.checkpoints_url()}/{elsewhere.pk}"
+        self.login_as(self.owner)
+        self.assertEqual(self.client.delete(url).status_code, 404)
+        self.assertEqual(
+            self.client.patch(
+                url, {"title": "No say"}, content_type="application/json"
+            ).status_code,
+            404,
+        )
+        self.assertTrue(Checkpoint.objects.filter(pk=elsewhere.pk).exists())
+
+    def test_making_or_changing_a_checkpoint_is_an_activity(self):
+        # A checkpoint made two days after the project.
+        # The half second keeps the expected JSON form from losing the milliseconds.
+        start = datetime(2026, 1, 1, 12, 0, 0, 500000, tzinfo=timezone.utc)
+        day = timedelta(days=1)
+        Project.objects.update(updated_at=start)
+        Membership.objects.update(created_at=start)
+        self.login_as(self.owner)
+        self.post(self.checkpoints_url(), {"title": "Planning"})
+        checkpoint = Checkpoint.objects.get(title="Planning")
+        Checkpoint.objects.filter(pk=checkpoint.pk).update(updated_at=start + 2 * day)
+        response = self.client.get(f"/api/projects/{self.project.pk}")
+        self.assertEqual(
+            response.json()["last_activity_at"], api_timestamp(start + 2 * day)
+        )
+        # A changed checkpoint counts like a made one.
+        Checkpoint.objects.filter(pk=checkpoint.pk).update(updated_at=start + 5 * day)
+        response = self.client.get(f"/api/projects/{self.project.pk}")
+        self.assertEqual(
+            response.json()["last_activity_at"], api_timestamp(start + 5 * day)
+        )
+
+    def test_removing_a_member_leaves_their_checkpoint_without_a_responsible_person(
+        self,
+    ):
+        checkpoint = Checkpoint.objects.create(
+            project=self.project, title="Planning", responsible=self.member
+        )
+        self.login_as(self.owner)
+        self.client.delete(self.member_url(self.member))
+        checkpoint.refresh_from_db()
+        self.assertIsNone(checkpoint.responsible)

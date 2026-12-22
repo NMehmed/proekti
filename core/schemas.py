@@ -7,7 +7,7 @@ from django.core.validators import validate_email
 from ninja import Field, Schema
 from pydantic import field_validator
 
-from .models import Membership, Project, Task
+from .models import Checkpoint, Membership, Project, Task
 
 
 class UserCreateIn(Schema):
@@ -298,3 +298,63 @@ class TaskCommentOut(Schema):
     author: UserOut
     text: str
     created_at: datetime
+
+
+class CheckpointIn(Schema):
+    """Body for creating a checkpoint; the project comes from the URL path."""
+
+    title: str = Field(min_length=1, max_length=200)
+    expected_result: str = ""
+    responsible_id: int | None = None
+    due_date: date | None = None
+    status: Checkpoint.Status = Checkpoint.Status.UNFINISHED
+    task_ids: list[int] = []
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def cut_space(cls, value):
+        # A name of spaces is no name.
+        return value.strip() if isinstance(value, str) else value
+
+
+class CheckpointUpdateIn(Schema):
+    """What the project lead may change of a checkpoint; each field is optional.
+    The responsible person, the date and the tasks may be emptied; the name,
+    the expected result and the status cannot."""
+
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    expected_result: str | None = None
+    responsible_id: int | None = None
+    due_date: date | None = None
+    status: Checkpoint.Status | None = None
+    task_ids: list[int] | None = None
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def cut_space(cls, value):
+        # A name of spaces is no name.
+        return value.strip() if isinstance(value, str) else value
+
+
+class CheckpointTaskOut(Schema):
+    """A task on a checkpoint, as far as the checkpoint shows it."""
+
+    id: int
+    title: str
+    status: Task.Status
+
+
+class CheckpointOut(Schema):
+    """A checkpoint of a project, with its tasks and how far they are."""
+
+    id: int
+    project_id: int
+    title: str
+    expected_result: str
+    responsible: UserOut | None
+    due_date: date | None
+    status: Checkpoint.Status
+    tasks: list[CheckpointTaskOut]
+    done_tasks: int
+    # The share of its tasks that are finished, in whole percent.
+    progress: int

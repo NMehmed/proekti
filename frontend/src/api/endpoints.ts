@@ -9,6 +9,8 @@ import type {
   ProjectStatusInput,
   ProjectWithRole,
   ProjectInput,
+  Checkpoint,
+  CheckpointInput,
   Reports,
   Task,
   TaskComment,
@@ -126,3 +128,27 @@ export const listReports = (projectId: number) =>
 // Deletes a task; for the lead of the project.
 export const deleteTask = (projectId: number, taskId: number) =>
   request<void>('DELETE', `/api/projects/${projectId}/tasks/${taskId}`)
+
+// The checkpoints of a project, by their deadlines; for everybody who sees the project.
+export const listCheckpoints = (projectId: number) =>
+  request<Checkpoint[]>('GET', `/api/projects/${projectId}/checkpoints`)
+
+// Adds a checkpoint; for the lead of the project.
+export const createCheckpoint = (projectId: number, payload: CheckpointInput) =>
+  request<Checkpoint>('POST', `/api/projects/${projectId}/checkpoints`, payload)
+
+// Changes a checkpoint; for the lead of the project.
+export const updateCheckpoint = (
+  projectId: number,
+  checkpointId: number,
+  payload: CheckpointInput,
+) =>
+  request<Checkpoint>(
+    'PATCH',
+    `/api/projects/${projectId}/checkpoints/${checkpointId}`,
+    payload,
+  )
+
+// Deletes a checkpoint; its tasks stay in the project.
+export const deleteCheckpoint = (projectId: number, checkpointId: number) =>
+  request<void>('DELETE', `/api/projects/${projectId}/checkpoints/${checkpointId}`)
