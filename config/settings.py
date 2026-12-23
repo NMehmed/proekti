@@ -111,6 +111,9 @@ AUTH_PASSWORD_VALIDATORS = [
 LOGIN_FAILURE_LIMIT = 5
 LOGIN_FAILURE_WINDOW = 15 * 60
 
+# A task whose deadline is this many days off, or less, is said to be near in the reminders.
+TASK_DUE_SOON_DAYS = 3
+
 
 # Internationalization
 # https://docs.djangoproject.com/en/6.1/topics/i18n/
@@ -128,6 +131,19 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
 STATIC_URL = 'static/'
+
+# Files uploaded to a project are kept here, each under documents/<project id>/.
+MEDIA_ROOT = BASE_DIR / 'media'
+
+# A document may be this big; a bigger file is refused.
+DOCUMENT_MAX_BYTES = 20 * 1024 * 1024
+# Files that can run or carry scripts are not taken, whatever they are named.
+DOCUMENT_REFUSED_SUFFIXES = frozenset(
+    {
+        '.exe', '.bat', '.cmd', '.com', '.msi', '.scr', '.ps1', '.vbs', '.js',
+        '.mjs', '.jar', '.sh', '.php', '.html', '.htm',
+    }
+)
 
 
 # Email
