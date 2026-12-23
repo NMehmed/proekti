@@ -111,6 +111,9 @@ AUTH_PASSWORD_VALIDATORS = [
 LOGIN_FAILURE_LIMIT = 5
 LOGIN_FAILURE_WINDOW = 15 * 60
 
+# A task whose deadline is this many days off, or less, is said to be near in the reminders.
+TASK_DUE_SOON_DAYS = 3
+
 
 # Internationalization
 # https://docs.djangoproject.com/en/6.1/topics/i18n/

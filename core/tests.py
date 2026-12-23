@@ -1,4 +1,6 @@
 from datetime import date, timedelta
+from unittest import mock
+
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
 from django.test import TestCase
@@ -124,6 +126,7 @@ class SchemaTests(TestCase):
                 "due_date": DUE.isoformat(),
                 "status": "active",
                 "is_overdue": False,
+                "planned_budget": None,
             },
         )
         self.assertEqual(created_at, api_timestamp(zephyr.created_at))
@@ -195,15 +198,18 @@ class SchemaTests(TestCase):
         )
 
     def test_task_round_trip(self):
-        response = self.post_task(
-            {
-                "title": "Write spec",
-                "description": "First draft",
-                "assignee_id": self.alice.pk,
-                "status": "in_progress",
-                "due_date": "2026-12-31",
-            }
-        )
+        # The answer says whether the deadline is near, so the day is pinned.
+        with mock.patch("core.schemas.date") as clock:
+            clock.today.return_value = date(2026, 12, 20)
+            response = self.post_task(
+                {
+                    "title": "Write spec",
+                    "description": "First draft",
+                    "assignee_id": self.alice.pk,
+                    "status": "in_progress",
+                    "due_date": "2026-12-31",
+                }
+            )
         task = Task.objects.get(title="Write spec")
         self.assertEqual(response.status_code, 201)
         self.assertEqual(
@@ -226,6 +232,15 @@ class SchemaTests(TestCase):
                 },
                 "created_at": api_timestamp(task.created_at),
                 "updated_at": api_timestamp(task.updated_at),
+                "review_requested_at": None,
+                "review_decision": "",
+                "review_decided_at": None,
+                "report": "",
+                "report_at": None,
+                "report_by": None,
+                # Eleven days off: neither near nor passed.
+                "is_due_soon": False,
+                "is_overdue": False,
             },
         )
 

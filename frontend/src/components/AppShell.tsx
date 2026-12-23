@@ -18,6 +18,7 @@ import { Link as RouterLink, Outlet, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/authContext'
 import { messages } from '../messages'
 import { fullName } from '../user'
+import { DeadlinesMenu } from './DeadlinesMenu'
 
 function UserMenu() {
   const { user, logout } = useAuth()
@@ -97,6 +98,7 @@ export function AppShell() {
           >
             {messages.app.title}
           </Typography>
+          <DeadlinesMenu />
           <UserMenu />
         </Toolbar>
       </AppBar>
