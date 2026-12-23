@@ -59,6 +59,8 @@ The person a task is assigned to writes its report, saying how it was done, and 
 
 A task the lead has approved is not sent for review again until it has been worked on anew.
 
+The card „Моите срокове“ on the project page shows, for everybody who is in the project, the tasks assigned to them that are not done and whose deadline is at most three days off or has passed: the passed ones are marked „Просрочена“ and come first, the near ones are marked „Срокът наближава“, and each group reads earliest deadline first. A finished task is not listed, and a task the lead sends back for correction is listed again. In the list of tasks, a task that is not done and whose deadline has passed says „Срокът е минал“ in red. The number of days is `TASK_DUE_SOON_DAYS` in `config/settings.py`. The card is read when the page is opened or loaded anew; nothing is sent by e-mail.
+
 Only project leads see the overview of the reports in a project, „Отчети“: the tasks that wait for the lead's decision, oldest first, and the latest report of every participant. A participant who has tasks in the project and no report is marked „Без отчет“. A lead who is only looking into the project sees the same overview, with the emails left out.
 
 Only the lead of a project sets its planned budget, „Бюджет“: one sum in euro with at most two places after the comma, which may be left out, set later or taken away. Whoever works in the project adds, changes and deletes its lines, each a name and a sum in euro above zero; viewers only read them. Everybody who sees the project reads the planned sum, the lines with who changed each last and when, their total, and what is left of what was planned or by how much it was gone over. Every change of the budget is written into the history.

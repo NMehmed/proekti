@@ -220,6 +220,14 @@ export const messages = {
     nothing: '—',
     change: '{field}: {old} → {new}',
   },
+  // What waits for the signed-in user: their tasks whose deadline is near or has passed.
+  reminders: {
+    title: 'Моите срокове',
+    overdue: 'Просрочена',
+    soon: 'Срокът наближава',
+    dueOn: 'Краен срок: {date}',
+    none: 'Няма задачи със наближаващ или минал срок.',
+  },
   tasks: {
     title: 'Задачи',
     create: 'Нова задача',
@@ -229,6 +237,8 @@ export const messages = {
     noAssignee: 'Без изпълнител',
     status: 'Статус',
     dueDate: 'Краен срок',
+    // Said in red next to a task that is not done and whose deadline has passed.
+    pastDue: 'Срокът е минал',
     details: 'Задача',
     noDescription: 'Няма описание.',
     filterLabel: 'Задачи за показване',

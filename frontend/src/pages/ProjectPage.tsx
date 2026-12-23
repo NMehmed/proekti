@@ -59,6 +59,7 @@ import { ProjectHistory } from '../components/ProjectHistory'
 import { ProjectProgress } from '../components/ProjectProgress'
 import { ProjectReports } from '../components/ProjectReports'
 import { ProjectStatusChips } from '../components/ProjectStatusChips'
+import { RemindersCard } from '../components/RemindersCard'
 import { RoleChip } from '../components/RoleChip'
 import { StatusChip } from '../components/StatusChip'
 import { TaskCreateDialog } from '../components/TaskCreateDialog'
@@ -189,6 +190,14 @@ export function ProjectPage() {
     if (taskFilter === 'review') return task.review_requested_at !== null
     return true
   })
+  // What waits for the signed-in user: their tasks that are not done and whose
+  // deadline is near or has passed. Somebody only looking in has none.
+  const myReminders = tasks?.filter(
+    (task) =>
+      task.assignee?.id === user?.id &&
+      task.due_date !== null &&
+      (task.is_overdue || task.is_due_soon),
+  )
 
   // Called after anything changed: it may show in the overview of the reports too.
   function reloadAll() {
@@ -340,6 +349,11 @@ export function ProjectPage() {
         </Alert>
       )}
       {!data && !error && <PageLoader />}
+
+      {/* Reminders are for whoever is in the project, and only about their own tasks. */}
+      {project && myReminders && project.role !== null && (
+        <RemindersCard tasks={myReminders} onOpen={setViewingTask} />
+      )}
 
       {project && members && tasks && (
         <Box
@@ -514,6 +528,12 @@ export function ProjectPage() {
                                   : messages.tasks.noAssignee}
                                 {task.due_date &&
                                   ` · ${messages.tasks.dueDate}: ${formatDate(task.due_date)}`}
+                                {/* A deadline that has passed is a fact, not a status; it is said in red. */}
+                                {task.is_overdue && (
+                                  <Typography component="span" color="error">
+                                    {` · ${messages.tasks.pastDue}`}
+                                  </Typography>
+                                )}
                               </>
                             }
                           />

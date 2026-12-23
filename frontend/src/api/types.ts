@@ -107,6 +107,10 @@ export interface Task {
   // Who wrote it, so that a report stays theirs when the task changes hands;
   // null while there is no report.
   report_by: User | null
+  // Said of a task that is not done: whether its deadline is near, and whether
+  // it has passed. A finished task is not reminded of.
+  is_due_soon: boolean
+  is_overdue: boolean
 }
 
 // The report a participant wrote most recently, on the task it belongs to.

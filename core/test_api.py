@@ -5,7 +5,7 @@ from unittest import mock
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
-from django.test import Client, TestCase
+from django.test import Client, TestCase, override_settings
 
 from .models import (
     Action,
@@ -1426,16 +1426,19 @@ class ProjectApiTests(TestCase):
 
     def test_the_project_lead_adds_a_task(self):
         self.login_as(self.owner)
-        response = self.post(
-            self.tasks_url(),
-            {
-                "title": "Write spec",
-                "description": "First draft",
-                "assignee_id": self.viewer.pk,
-                "status": "in_progress",
-                "due_date": "2026-12-31",
-            },
-        )
+        # The answer says whether the deadline is near, so the day is pinned.
+        with mock.patch("core.schemas.date") as clock:
+            clock.today.return_value = date(2026, 12, 20)
+            response = self.post(
+                self.tasks_url(),
+                {
+                    "title": "Write spec",
+                    "description": "First draft",
+                    "assignee_id": self.viewer.pk,
+                    "status": "in_progress",
+                    "due_date": "2026-12-31",
+                },
+            )
         task = Task.objects.get(title="Write spec")
         self.assertEqual(response.status_code, 201)
         data = response.json()
@@ -1457,6 +1460,9 @@ class ProjectApiTests(TestCase):
                 "report": "",
                 "report_at": None,
                 "report_by": None,
+                # Eleven days off: neither near nor passed.
+                "is_due_soon": False,
+                "is_overdue": False,
             },
         )
 
@@ -2311,6 +2317,9 @@ class ProjectApiTests(TestCase):
                 "report": "",
                 "report_at": None,
                 "report_by": None,
+                # A finished task is not reminded of.
+                "is_due_soon": False,
+                "is_overdue": False,
             },
         )
 
@@ -3297,4 +3306,89 @@ class ProjectApiTests(TestCase):
         self.assertEqual(
             [(comment["author"], comment["text"]) for comment in comments],
             [(None, "A note")],
+        )
+
+    # --- A task says whether its deadline is near or has passed, for reminders.
+
+    def task_due_in(self, days, status=Task.Status.TODO, title="Spec"):
+        """Carol's task, due in so many days from today; a negative number is a
+        deadline that has passed."""
+        return Task.objects.create(
+            project=self.project,
+            title=title,
+            assignee=self.member,
+            status=status,
+            due_date=date.today() + timedelta(days=days),
+        )
+
+    def deadline_saying(self, task):
+        """What the list of tasks says of a task's deadline: near, passed."""
+        self.login_as(self.member)
+        rows = self.client.get(self.tasks_url()).json()
+        row = next(row for row in rows if row["id"] == task.pk)
+        return (row["is_due_soon"], row["is_overdue"])
+
+    def test_a_task_says_when_its_deadline_is_three_days_off_or_less(self):
+        for days in (4, 3, 1, 0):
+            with self.subTest(days=days):
+                task = self.task_due_in(days)
+                self.assertEqual(self.deadline_saying(task), (days <= 3, False))
+
+    def test_a_task_without_a_deadline_is_never_reminded_of(self):
+        task = Task.objects.create(
+            project=self.project, title="Spec", assignee=self.member
+        )
+        self.assertEqual(self.deadline_saying(task), (False, False))
+
+    def test_an_unfinished_task_whose_deadline_has_passed_is_overdue(self):
+        for status in ("todo", "in_progress"):
+            with self.subTest(status=status):
+                task = self.task_due_in(-1, status=status)
+                self.assertEqual(self.deadline_saying(task), (False, True))
+
+    def test_a_finished_task_is_not_reminded_of(self):
+        # Yesterday's work finished, or tomorrow's finished early: neither waits.
+        for days in (-1, 1):
+            with self.subTest(days=days):
+                task = self.task_due_in(days, status="done")
+                self.assertEqual(self.deadline_saying(task), (False, False))
+
+    def test_a_task_sent_back_for_correction_is_reminded_of_again(self):
+        task = self.waiting_task(due_date=date.today() - timedelta(days=1))
+        # While it waits for the lead, it is finished.
+        self.assertEqual(self.deadline_saying(task), (False, False))
+        self.login_as_the_lead()
+        response = self.post(
+            self.decision_url(task),
+            {"decision": "returned", "comment": "Do it over."},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.deadline_saying(task), (False, True))
+
+    def test_how_many_days_before_a_deadline_count_as_near_is_a_setting(self):
+        task = self.task_due_in(2)
+        with override_settings(TASK_DUE_SOON_DAYS=1):
+            self.assertEqual(self.deadline_saying(task), (False, False))
+        with override_settings(TASK_DUE_SOON_DAYS=7):
+            self.assertEqual(self.deadline_saying(task), (True, False))
+
+    def test_making_or_changing_a_task_answers_with_the_same_saying(self):
+        self.login_as(self.owner)
+        response = self.post(
+            self.tasks_url(),
+            {
+                "title": "Spec",
+                "assignee_id": self.member.pk,
+                "due_date": (date.today() + timedelta(days=2)).isoformat(),
+            },
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(
+            (response.json()["is_due_soon"], response.json()["is_overdue"]),
+            (True, False),
+        )
+        response = self.patch_task(Task.objects.get(title="Spec"), {"status": "done"})
+        self.assertEqual(
+            (response.json()["is_due_soon"], response.json()["is_overdue"]),
+            (False, False),
         )

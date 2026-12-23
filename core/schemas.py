@@ -1,12 +1,13 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Literal
 
+from django.conf import settings
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import validate_email
 from ninja import Field, Schema
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 
 from .models import Action, Checkpoint, Membership, Project, Task
 
@@ -242,6 +243,22 @@ class TaskOut(Schema):
     # Who wrote it, so that a report stays theirs when the task changes hands;
     # None while there is no report.
     report_by: UserOut | None
+    # Said of a task that is not done: whether its deadline is near, and whether
+    # it has passed. A finished task is not reminded of.
+    is_due_soon: bool = False
+    is_overdue: bool = False
+
+    @model_validator(mode="after")
+    def say_whether_the_deadline_is_near(self) -> "TaskOut":
+        if self.status != Task.Status.DONE and self.due_date is not None:
+            today = date.today()
+            self.is_overdue = self.due_date < today
+            self.is_due_soon = (
+                today
+                <= self.due_date
+                <= today + timedelta(days=settings.TASK_DUE_SOON_DAYS)
+            )
+        return self
 
 
 class LatestReportOut(Schema):
