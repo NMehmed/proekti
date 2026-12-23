@@ -121,6 +121,19 @@ export interface WaitingTask extends Task {
   days_overdue: number
 }
 
+// One file kept for a project.
+export interface ProjectDocument {
+  id: number
+  project_id: number
+  // The name it is listed and downloaded under.
+  name: string
+  // Its size in bytes.
+  size: number
+  // Whoever uploaded it; null once that account is gone.
+  uploaded_by: User | null
+  created_at: string
+}
+
 // The report a participant wrote most recently, on the task it belongs to.
 export interface LatestReport {
   task_id: number
@@ -221,6 +234,8 @@ export type ActionVerb =
   | 'budget_item_added'
   | 'budget_item_edited'
   | 'budget_item_deleted'
+  | 'document_uploaded'
+  | 'document_deleted'
 
 // What one field of a thing was before and after; null when it was empty.
 export interface ActionChange {

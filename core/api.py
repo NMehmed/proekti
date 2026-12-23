@@ -1,19 +1,32 @@
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 
+from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model, login, logout
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Count, F, Max, Prefetch, Q
+from django.http import FileResponse
 from django.middleware.csrf import get_token
 from django.utils import timezone
-from ninja import NinjaAPI, Router
+from ninja import File, Form, NinjaAPI, Router
 from ninja.errors import HttpError
+from ninja.files import UploadedFile
 from ninja.security import django_auth
 from ninja.utils import check_csrf
 
 from . import login_attempts, schemas
-from .models import Action, BudgetItem, Checkpoint, Membership, Project, Task, TaskComment
+from .models import (
+    Action,
+    BudgetItem,
+    Checkpoint,
+    Document,
+    Membership,
+    Project,
+    Task,
+    TaskComment,
+)
 
 User = get_user_model()
 
@@ -248,8 +261,9 @@ def log_action(project_id: int, actor, verb, target_title="", changes=None) -> N
 def project_last_activity(project_ids) -> dict:
     """When something last happened in each project, by id.
 
-    That is the project's own last save, or else a task, a checkpoint or a line
-    of the budget being made or changed, or else a participant being added.
+    That is the project's own last save, or else a task, a checkpoint, a line
+    of the budget or a document being made or changed, or else a participant
+    being added.
 
     Deleting is not seen here, because the row is gone; so every endpoint that
     deletes something in a project touches the project's own updated_at.
@@ -261,6 +275,7 @@ def project_last_activity(project_ids) -> dict:
         (Task, "updated_at"),
         (Checkpoint, "updated_at"),
         (BudgetItem, "updated_at"),
+        (Document, "created_at"),
         (Membership, "created_at"),
     ):
         for project_id, happened in (
@@ -1223,6 +1238,116 @@ def list_history(request, project_id: int):
     ]
     # A lead who is not in the project does not get the emails.
     return history if requester is not None else without_emails(history, "actor")
+
+
+def document_name(file: UploadedFile, given: str | None) -> str:
+    """The name a document is listed and downloaded under: the one sent with
+    it, or else the file's own. A name without the file's ending gets it, so
+    that the download keeps its kind, and no path can come along."""
+    own = Path(file.name).name
+    ending = Path(own).suffix
+    wanted = Path((given or "").strip().replace("\\", "/")).name.strip()
+    if not wanted:
+        wanted = own[: -len(ending)] if ending else own
+    if ending and not wanted.lower().endswith(ending.lower()):
+        wanted = wanted[: 200 - len(ending)] + ending
+    return wanted[:200]
+
+
+def refused_kind(name: str) -> bool:
+    """Whether a file is of a kind that can run or carry scripts."""
+    return Path(name).suffix.lower() in settings.DOCUMENT_REFUSED_SUFFIXES
+
+
+@projects_router.get("/{project_id}/documents", response=list[schemas.DocumentOut])
+def list_documents(request, project_id: int):
+    """The files of a project, newest first, for everybody who sees the project."""
+    _, requester = visible_project(request, project_id)
+    rows = [
+        schemas.DocumentOut.model_validate(document).model_dump()
+        for document in Document.objects.filter(project_id=project_id).select_related(
+            "uploaded_by"
+        )
+    ]
+    # A lead who is not in the project does not get the uploader's emails.
+    return rows if requester is not None else without_emails(rows, "uploaded_by")
+
+
+@projects_router.post(
+    "/{project_id}/documents", response={201: schemas.DocumentOut}
+)
+def upload_document(
+    request, project_id: int, file: File[UploadedFile], name: str | None = Form(None)
+):
+    """Adds a file to the project; whoever works in the project may."""
+    membership = acting_membership(request, project_id)
+    if not membership.has_perm(Membership.Permission.ADD_DOCUMENT):
+        raise HttpError(403, "Only participants can add documents.")
+    if file.size > settings.DOCUMENT_MAX_BYTES:
+        raise DjangoValidationError({"file": ["The file is too big."]})
+    listed = document_name(file, name)
+    if not listed:
+        raise DjangoValidationError({"name": ["Give the document a name."]})
+    # What the file is called on its own, what it is named here and what it
+    # ends up as all count: a file that can run is not taken under any name.
+    sent = Path((name or "").replace("\\", "/")).name
+    if refused_kind(file.name) or refused_kind(sent) or refused_kind(listed):
+        raise DjangoValidationError({"file": ["This kind of file is not taken."]})
+    with transaction.atomic():
+        # The file goes to the disk under a name of its own; the row keeps the listed one.
+        document = Document.objects.create(
+            project_id=project_id,
+            name=listed,
+            file=file,
+            size=file.size,
+            uploaded_by=request.auth,
+        )
+        log_action(project_id, request.auth, Action.Verb.DOCUMENT_UPLOADED, listed)
+    return 201, document
+
+
+@projects_router.get("/{project_id}/documents/{document_id}/download")
+def download_document(request, project_id: int, document_id: int):
+    """A document's file itself, to be saved under its own name."""
+    visible_project(request, project_id)
+    try:
+        document = Document.objects.get(pk=document_id, project_id=project_id)
+    except Document.DoesNotExist:
+        raise HttpError(404, "Document not found.") from None
+    # Sent as a file to be saved, never shown as a page of its own.
+    return FileResponse(
+        document.file.open("rb"),
+        as_attachment=True,
+        filename=document.name,
+        content_type="application/octet-stream",
+    )
+
+
+@projects_router.delete(
+    "/{project_id}/documents/{document_id}", response={204: None}
+)
+def delete_document(request, project_id: int, document_id: int):
+    """Takes a document away: whoever uploaded it, or the project's lead."""
+    membership = acting_membership(request, project_id)
+    try:
+        document = Document.objects.get(pk=document_id, project_id=project_id)
+    except Document.DoesNotExist:
+        raise HttpError(404, "Document not found.") from None
+    if (
+        document.uploaded_by_id != request.auth.pk
+        and membership.role != Membership.Role.OWNER
+    ):
+        raise HttpError(
+            403, "Only whoever uploaded a document or the lead may delete it."
+        )
+    # Deleting is something that happened in the project; the file goes with the row.
+    with transaction.atomic():
+        document.delete()
+        Project.objects.filter(pk=project_id).update(updated_at=timezone.now())
+        log_action(
+            project_id, request.auth, Action.Verb.DOCUMENT_DELETED, document.name
+        )
+    return 204, None
 
 
 @tasks_router.get("", response=list[schemas.WaitingTaskOut])

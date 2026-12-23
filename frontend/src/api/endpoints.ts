@@ -1,4 +1,4 @@
-import { request } from './client'
+import { download, request, upload } from './client'
 import type {
   Budget,
   BudgetItem,
@@ -9,6 +9,7 @@ import type {
   MembershipInput,
   UserProfileInput,
   ProjectBudgetInput,
+  ProjectDocument,
   ProjectDetailsInput,
   ProjectStatusInput,
   ProjectWithRole,
@@ -199,3 +200,24 @@ export const TASKS_CHANGED_EVENT = 'proekti:tasks-changed'
 
 export const tasksChanged = () =>
   window.dispatchEvent(new Event(TASKS_CHANGED_EVENT))
+
+// The files kept for a project, newest first, for everybody who sees it.
+export const listDocuments = (projectId: number) =>
+  request<ProjectDocument[]>('GET', `/api/projects/${projectId}/documents`)
+
+// The most a document may weigh, as on the server (DOCUMENT_MAX_BYTES).
+export const DOCUMENT_MAX_BYTES = 20 * 1024 * 1024
+
+// Adds a file to the project; whoever works in the project may.
+export const uploadDocument = (projectId: number, form: FormData) =>
+  upload<ProjectDocument>(`/api/projects/${projectId}/documents`, form)
+
+export const deleteDocument = (projectId: number, documentId: number) =>
+  request<void>('DELETE', `/api/projects/${projectId}/documents/${documentId}`)
+
+// Has the browser offer to save a document under its name.
+export const downloadDocument = (projectId: number, document: ProjectDocument) =>
+  download(
+    `/api/projects/${projectId}/documents/${document.id}/download`,
+    document.name,
+  )

@@ -480,6 +480,20 @@ class BudgetOut(Schema):
         return None if value is None else value.quantize(Decimal("0.01"))
 
 
+class DocumentOut(Schema):
+    """One file kept for a project."""
+
+    id: int
+    project_id: int
+    # The name it is listed and downloaded under.
+    name: str
+    # Its size in bytes.
+    size: int
+    # Whoever uploaded it; None once that account is gone.
+    uploaded_by: UserOut | None
+    created_at: datetime
+
+
 class ActionChangeOut(Schema):
     """What one field of a thing was before and after; nothing when it was empty."""
 

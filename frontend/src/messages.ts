@@ -176,6 +176,28 @@ export const messages = {
     deleteQuestion:
       'Контролната точка „{title}“ се изтрива завинаги, а задачите ѝ остават в проекта. Това не може да се отмени.',
   },
+  // The files kept for a project, so that everything about it is in one place.
+  documents: {
+    title: 'Документи',
+    uploadDocument: 'Качи документ',
+    uploadTitle: 'Качване на документ',
+    upload: 'Качване',
+    chooseFile: 'Избери файл',
+    // Said under the chosen file, so that it is seen before it is sent.
+    chosen: 'Избран файл: {name} ({size})',
+    tooBig: 'Файлът е по-голям от {size}.',
+    refusedKind: 'Изпълними файлове и скриптове не се качват.',
+    limit: 'Най-много {size} на файл.',
+    name: 'Име (по избор)',
+    nameHint: 'Остави празно, за да остане името на файла.',
+    noDocuments: 'Все още няма документи.',
+    download: 'Изтегли',
+    deleteTitle: 'Да се изтрие ли документът?',
+    deleteQuestion:
+      'Документът „{name}“ се изтрива завинаги. Това не може да се отмени.',
+    uploadedBy: 'Качен от {name} на {moment}',
+    uploadedOn: 'Качен на {moment}',
+  },
   // The history of a project: who did what and when, kept as it happened.
   history: {
     title: 'История',
@@ -202,6 +224,8 @@ export const messages = {
       budget_item_added: 'добави перо „{target}“',
       budget_item_edited: 'промени перо „{target}“',
       budget_item_deleted: 'изтри перо „{target}“',
+      document_uploaded: 'добави документ „{target}“',
+      document_deleted: 'изтри документ „{target}“',
     },
     fields: {
       name: 'име',

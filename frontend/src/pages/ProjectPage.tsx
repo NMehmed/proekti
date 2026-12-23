@@ -35,6 +35,7 @@ import type {
   MemberDetails,
   MemberStatus,
   Membership,
+  ProjectDocument,
   ProjectStatus,
   Task,
   User,
@@ -47,6 +48,9 @@ import { BudgetItemDialog } from '../components/BudgetItemDialog'
 import { CheckpointDeleteDialog } from '../components/CheckpointDeleteDialog'
 import { CheckpointDialog } from '../components/CheckpointDialog'
 import { CheckpointsCard } from '../components/CheckpointsCard'
+import { DocumentDeleteDialog } from '../components/DocumentDeleteDialog'
+import { DocumentsCard } from '../components/DocumentsCard'
+import { DocumentUploadDialog } from '../components/DocumentUploadDialog'
 import { MemberAddDialog } from '../components/MemberAddDialog'
 import { MemberDetailsDialog } from '../components/MemberDetailsDialog'
 import { MemberRemoveDialog } from '../components/MemberRemoveDialog'
@@ -138,6 +142,10 @@ export function ProjectPage() {
   const [creatingCheckpoint, setCreatingCheckpoint] = useState(false)
   const [editingCheckpoint, setEditingCheckpoint] = useState<Checkpoint | null>(null)
   const [deletingCheckpoint, setDeletingCheckpoint] = useState<Checkpoint | null>(null)
+  // True while a document is being uploaded; the other is the one about to be
+  // deleted.
+  const [uploadingDocument, setUploadingDocument] = useState(false)
+  const [deletingDocument, setDeletingDocument] = useState<ProjectDocument | null>(null)
   // The participant the lead is about to remove; null when nobody is.
   const [removing, setRemoving] = useState<Membership | null>(null)
   // The participant whose details the lead is looking at; null when nobody is.
@@ -156,6 +164,7 @@ export function ProjectPage() {
         api.listCheckpoints(id),
         api.listHistory(id),
         api.listBudget(id),
+        api.listDocuments(id),
       ]),
     [id],
   )
@@ -174,6 +183,7 @@ export function ProjectPage() {
   const checkpoints = data?.[3]
   const actions = data?.[4]
   const budget = data?.[5]
+  const documents = data?.[6]
   // Only the project's own lead changes or deletes it and hands out its tasks.
   // A lead who is not in the project may look, but not act: the role is null then.
   const ownsProject = project?.role === 'owner'
@@ -605,6 +615,20 @@ export function ProjectPage() {
         />
       )}
 
+      {/* Everybody who sees the project may download its documents; whoever
+          works in it adds them, and the uploader or its own lead takes them away. */}
+      {project && documents && (
+        <DocumentsCard
+          documents={documents}
+          canAdd={project.role !== null && project.role !== 'viewer'}
+          canDelete={(document) =>
+            project.role === 'owner' || document.uploaded_by?.id === user?.id
+          }
+          onAdd={() => setUploadingDocument(true)}
+          onDelete={setDeletingDocument}
+        />
+      )}
+
       {/* The overview of the reports is for leads: the project's own and one looking in. */}
       {user?.is_project_lead && reportsError && (
         <Alert
@@ -733,6 +757,23 @@ export function ProjectPage() {
           onDeleted={() => {
             setDeletingItem(null)
             reloadAll()
+          }}
+        />
+      )}
+      {uploadingDocument && (
+        <DocumentUploadDialog
+          projectId={id}
+          onClose={() => setUploadingDocument(false)}
+          onUploaded={reload}
+        />
+      )}
+      {deletingDocument && (
+        <DocumentDeleteDialog
+          document={deletingDocument}
+          onClose={() => setDeletingDocument(null)}
+          onDeleted={() => {
+            setDeletingDocument(null)
+            reload()
           }}
         />
       )}

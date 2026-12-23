@@ -132,6 +132,19 @@ USE_TZ = True
 
 STATIC_URL = 'static/'
 
+# Files uploaded to a project are kept here, each under documents/<project id>/.
+MEDIA_ROOT = BASE_DIR / 'media'
+
+# A document may be this big; a bigger file is refused.
+DOCUMENT_MAX_BYTES = 20 * 1024 * 1024
+# Files that can run or carry scripts are not taken, whatever they are named.
+DOCUMENT_REFUSED_SUFFIXES = frozenset(
+    {
+        '.exe', '.bat', '.cmd', '.com', '.msi', '.scr', '.ps1', '.vbs', '.js',
+        '.mjs', '.jar', '.sh', '.php', '.html', '.htm',
+    }
+)
+
 
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration

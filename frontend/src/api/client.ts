@@ -89,6 +89,56 @@ export async function request<T>(
   return data as T
 }
 
+// Sends a form that carries a file; the browser sets the content type for it.
+export async function upload<T>(url: string, form: FormData): Promise<T> {
+  const csrfToken = readCsrfToken()
+  let response: Response
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      credentials: 'include',
+      headers: csrfToken ? { 'X-CSRFToken': csrfToken } : {},
+      body: form,
+    })
+  } catch {
+    throw new ApiError(0, messages.common.networkError)
+  }
+  const data: unknown = await response.json().catch(() => null)
+  if (!response.ok) {
+    if (response.status === 401) {
+      window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT))
+    }
+    throw toApiError(response.status, data)
+  }
+  return data as T
+}
+
+// Fetches a file and has the browser offer to save it under its name.
+export async function download(url: string, name: string): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch(url, { credentials: 'include' })
+  } catch {
+    throw new ApiError(0, messages.common.networkError)
+  }
+  if (!response.ok) {
+    const data: unknown = await response.json().catch(() => null)
+    if (response.status === 401) {
+      window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT))
+    }
+    throw toApiError(response.status, data)
+  }
+  // A link of a moment, pressed once; the browser then saves the file.
+  const href = URL.createObjectURL(await response.blob())
+  const link = document.createElement('a')
+  link.href = href
+  link.download = name
+  document.body.append(link)
+  link.click()
+  link.remove()
+  window.setTimeout(() => URL.revokeObjectURL(href), 1000)
+}
+
 // A short Bulgarian message for a failed request.
 export function errorMessage(error: unknown): string {
   if (!(error instanceof ApiError)) return messages.common.unknownError

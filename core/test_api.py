@@ -1,16 +1,21 @@
+import shutil
+import tempfile
 import time
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
 from unittest import mock
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, TestCase, override_settings
 
 from .models import (
     Action,
     BudgetItem,
     Checkpoint,
+    Document,
     Membership,
     Project,
     Task,
@@ -3490,3 +3495,258 @@ class ProjectApiTests(TestCase):
 
     def test_a_visitor_is_refused(self):
         self.assertEqual(Client().get(self.waiting_url()).status_code, 401)
+
+
+class DocumentApiTests(TestCase):
+    PDF = b"%PDF-1.4 a small test file"
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.owner = User.objects.create_user(
+            "alice", password=PASSWORD, is_project_lead=True
+        )
+        cls.member = User.objects.create_user("bob", password=PASSWORD)
+        cls.other_member = User.objects.create_user("carol", password=PASSWORD)
+        cls.viewer = User.objects.create_user("dave", password=PASSWORD)
+        # A project lead who is not in the project, and somebody outside it.
+        cls.outsider_lead = User.objects.create_user(
+            "erin", password=PASSWORD, is_project_lead=True
+        )
+        cls.stranger = User.objects.create_user("frank", password=PASSWORD)
+        cls.project = Project.objects.create(
+            name="Apollo", created_by=cls.owner, due_date=DUE
+        )
+        cls.project.memberships.create(user=cls.member)
+        cls.project.memberships.create(user=cls.other_member)
+        cls.project.memberships.create(user=cls.viewer, role=Membership.Role.VIEWER)
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # Uploaded files go to a folder of this test's own, not to the project's.
+        cls.media = tempfile.mkdtemp()
+        cls.media_override = override_settings(MEDIA_ROOT=cls.media)
+        cls.media_override.enable()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.media_override.disable()
+        shutil.rmtree(cls.media, ignore_errors=True)
+        super().tearDownClass()
+
+    def setUp(self):
+        # Every test starts with an empty folder, whatever the one before kept.
+        shutil.rmtree(settings.MEDIA_ROOT)
+        Path(settings.MEDIA_ROOT).mkdir()
+
+    def login_as(self, user):
+        self.client.login(username=user.username, password=PASSWORD)
+
+    def documents_url(self):
+        return f"/api/projects/{self.project.pk}/documents"
+
+    def upload(
+        self, content=PDF, filename="spec.pdf", name=None, by=None
+    ):
+        """A file sent by a member, or by whoever is named."""
+        self.login_as(by or self.member)
+        data = {"file": SimpleUploadedFile(filename, content, content_type="application/pdf")}
+        if name is not None:
+            data["name"] = name
+        return self.client.post(self.documents_url(), data)
+
+    def files_kept(self):
+        """The files in the media folder, by name."""
+        return sorted(
+            path.name
+            for path in Path(settings.MEDIA_ROOT).rglob("*")
+            if path.is_file()
+        )
+
+    def download(self, document, by=None):
+        self.login_as(by or self.viewer)
+        return self.client.get(f"{self.documents_url()}/{document.pk}/download")
+
+    def test_whoever_works_in_the_project_adds_a_document(self):
+        before = self.files_kept()
+        response = self.upload(name="Specification")
+        document = Document.objects.get()
+        self.assertEqual(response.status_code, 201)
+        created = response.json().pop("created_at")
+        self.assertEqual(created, api_timestamp(document.created_at))
+        self.assertEqual(
+            response.json(),
+            {
+                "id": document.pk,
+                "project_id": self.project.pk,
+                # A name without an ending gets the file's own.
+                "name": "Specification.pdf",
+                "size": len(self.PDF),
+                "uploaded_by": user_json(self.member),
+            },
+        )
+        # The file itself lies under the project, under a name of its own.
+        folder = Path(settings.MEDIA_ROOT) / "documents" / str(self.project.pk)
+        self.assertEqual(Path(document.file.path).parent, folder)
+        self.assertNotEqual(Path(document.file.path).name, "spec.pdf")
+        with open(document.file.path, "rb") as kept:
+            self.assertEqual(kept.read(), self.PDF)
+        self.assertEqual(len(self.files_kept()), len(before) + 1)
+
+    def test_without_a_name_the_file_s_own_is_kept(self):
+        response = self.upload()
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["name"], "spec.pdf")
+
+    def test_a_name_is_only_a_name(self):
+        # No path can come with it, and a name of nothing is no name.
+        for given, expected in (
+            ("../../evil", "evil.pdf"),
+            ("C:\\tmp\\plan", "plan.pdf"),
+            ("   ", "spec.pdf"),
+            ("План", "План.pdf"),
+            ("x" * 250, "x" * 196 + ".pdf"),
+        ):
+            with self.subTest(given=given[:20]):
+                response = self.upload(name=given)
+                self.assertEqual(response.status_code, 201)
+                self.assertEqual(response.json()["name"], expected)
+
+    def test_a_file_that_is_too_big_is_not_kept(self):
+        before = self.files_kept()
+        with override_settings(DOCUMENT_MAX_BYTES=8):
+            response = self.upload()
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["detail"][0]["loc"], ["body", "payload", "file"])
+        self.assertFalse(Document.objects.exists())
+        self.assertEqual(self.files_kept(), before)
+
+    def test_a_file_that_can_run_or_carry_scripts_is_not_taken(self):
+        before = self.files_kept()
+        for filename, name in (
+            ("setup.exe", None),
+            ("notes.html", "Clean"),
+            ("setup.exe", "innocent.pdf"),
+            ("tool.pdf", "run.exe"),
+        ):
+            with self.subTest(filename=filename, name=name):
+                response = self.upload(filename=filename, name=name)
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(
+                    response.json()["detail"][0]["loc"], ["body", "payload", "file"]
+                )
+        self.assertFalse(Document.objects.exists())
+        self.assertEqual(self.files_kept(), before)
+
+    def test_a_request_without_a_file_is_refused(self):
+        self.login_as(self.member)
+        response = self.client.post(self.documents_url(), {"name": "Nothing"})
+        self.assertEqual(response.status_code, 422)
+        self.assertFalse(Document.objects.exists())
+        self.assertEqual(self.files_kept(), [])
+
+    def test_only_whoever_works_in_the_project_adds_documents(self):
+        for user, expected in (
+            (self.viewer, 403),
+            (self.outsider_lead, 403),
+            (self.stranger, 404),
+        ):
+            with self.subTest(user=user.username):
+                self.assertEqual(self.upload(by=user).status_code, expected)
+        anonymous = Client().post(
+            self.documents_url(), {"file": SimpleUploadedFile("a.pdf", self.PDF)}
+        )
+        self.assertEqual(anonymous.status_code, 401)
+        self.assertFalse(Document.objects.exists())
+        for user in (self.owner, self.member, self.other_member):
+            with self.subTest(user=user.username):
+                self.assertEqual(self.upload(by=user).status_code, 201)
+        self.assertEqual(Document.objects.count(), 3)
+
+    def test_everybody_who_sees_the_project_reads_the_documents_newest_first(self):
+        self.upload(name="First")
+        second = self.upload(name="Second").json()
+        self.login_as(self.viewer)
+        response = self.client.get(self.documents_url())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([row["name"] for row in response.json()], ["Second.pdf", "First.pdf"])
+        self.assertEqual(response.json()[0]["uploaded_by"], user_json(self.member))
+        # A lead who is only looking in reads the same, without the emails.
+        self.login_as(self.outsider_lead)
+        rows = self.client.get(self.documents_url()).json()
+        self.assertEqual([row["name"] for row in rows], ["Second.pdf", "First.pdf"])
+        self.assertEqual([row["uploaded_by"]["email"] for row in rows], ["", ""])
+        self.assertEqual((rows[0]["id"], rows[0]["size"]), (second["id"], len(self.PDF)))
+        self.login_as(self.stranger)
+        self.assertEqual(self.client.get(self.documents_url()).status_code, 404)
+        self.assertEqual(Client().get(self.documents_url()).status_code, 401)
+
+    def test_a_document_is_downloaded_as_itself_under_its_name(self):
+        self.upload(content=b"%PDF-1.4 hello", name="План")
+        document = Document.objects.get()
+        response = self.download(document)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(b"".join(response.streaming_content), b"%PDF-1.4 hello")
+        # The server closes a sent file once it is sent; here it is done by hand.
+        response.close()
+        self.assertEqual(response["Content-Type"], "application/octet-stream")
+        self.assertIn("attachment", response["Content-Disposition"])
+        self.assertIn("filename*=utf-8''%D0%9F%D0%BB%D0%B0%D0%BD.pdf", response["Content-Disposition"])
+        self.assertEqual(self.download(document, by=self.stranger).status_code, 404)
+        # A document that is not there is not found.
+        self.login_as(self.viewer)
+        self.assertEqual(
+            self.client.get(f"{self.documents_url()}/999999/download").status_code, 404
+        )
+        anonymous = Client().get(f"{self.documents_url()}/{document.pk}/download")
+        self.assertEqual(anonymous.status_code, 401)
+
+    def test_whoever_uploaded_a_document_or_leads_the_project_takes_it_away(self):
+        self.upload(name="Mine")
+        document = Document.objects.get()
+        url = f"{self.documents_url()}/{document.pk}"
+        for user, expected in (
+            (self.other_member, 403),
+            (self.viewer, 403),
+            (self.outsider_lead, 403),
+            (self.stranger, 404),
+        ):
+            with self.subTest(user=user.username):
+                self.login_as(user)
+                self.assertEqual(self.client.delete(url).status_code, expected)
+        kept = document.file.path
+        self.login_as(self.member)
+        self.assertEqual(self.client.delete(url).status_code, 204)
+        self.assertFalse(Document.objects.exists())
+        self.assertFalse(Path(kept).exists())
+        # The lead may take away what somebody else uploaded.
+        self.upload(name="Theirs", by=self.other_member)
+        document = Document.objects.get()
+        self.login_as(self.owner)
+        self.assertEqual(self.client.delete(f"{self.documents_url()}/{document.pk}").status_code, 204)
+        self.assertEqual(self.files_kept(), [])
+
+    def test_uploading_and_deleting_a_document_are_written_down(self):
+        self.upload(name="Plan")
+        document = Document.objects.get()
+        self.login_as(self.owner)
+        self.client.delete(f"{self.documents_url()}/{document.pk}")
+        history = self.client.get(f"/api/projects/{self.project.pk}/history").json()
+        self.assertEqual(
+            [(row["verb"], row["target_title"], row["actor"]["username"]) for row in history],
+            [("document_deleted", "Plan.pdf", "alice"), ("document_uploaded", "Plan.pdf", "bob")],
+        )
+
+    def test_an_upload_is_an_activity_of_the_project(self):
+        self.upload(name="Plan")
+        document = Document.objects.get()
+        self.login_as(self.owner)
+        project = self.client.get(f"/api/projects/{self.project.pk}").json()
+        self.assertGreaterEqual(project["last_activity_at"], api_timestamp(document.created_at))
+
+    def test_deleting_the_uploader_leaves_the_document_without_them(self):
+        self.upload(name="Plan")
+        User.objects.filter(pk=self.member.pk).delete()
+        self.login_as(self.owner)
+        rows = self.client.get(self.documents_url()).json()
+        self.assertEqual([(row["name"], row["uploaded_by"]) for row in rows], [("Plan.pdf", None)])

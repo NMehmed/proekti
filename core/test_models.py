@@ -1,12 +1,25 @@
+import shutil
+import tempfile
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
 from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model
 from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, transaction
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
-from .models import Action, BudgetItem, Checkpoint, Membership, Project, Task, TaskComment
+from .models import (
+    Action,
+    BudgetItem,
+    Checkpoint,
+    Document,
+    Membership,
+    Project,
+    Task,
+    TaskComment,
+)
 
 User = get_user_model()
 
@@ -338,6 +351,79 @@ class BudgetItemTests(TestCase):
         self.assertEqual((item.name, item.amount), ("Licences", Decimal("125.50")))
 
 
+class DocumentTests(TestCase):
+    PDF = b"%PDF-1.4 a test"
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # Kept files go to a folder of this test's own, not to the project's.
+        cls.media = tempfile.mkdtemp()
+        cls.media_override = override_settings(MEDIA_ROOT=cls.media)
+        cls.media_override.enable()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.media_override.disable()
+        shutil.rmtree(cls.media, ignore_errors=True)
+        super().tearDownClass()
+
+    def setUp(self):
+        self.uploader = User.objects.create_user("alice")
+        self.project = Project.objects.create(name="Apollo", due_date=DUE)
+        self.project.memberships.create(user=self.uploader)
+
+    def upload(self, name="Spec"):
+        return Document.objects.create(
+            project=self.project,
+            name=name,
+            file=SimpleUploadedFile("spec.pdf", self.PDF),
+            size=len(self.PDF),
+            uploaded_by=self.uploader,
+        )
+
+    def test_a_document_keeps_its_name_its_size_and_who_uploaded_it(self):
+        document = self.upload()
+        self.assertEqual(
+            (document.name, document.size, document.uploaded_by, str(document)),
+            ("Spec", len(self.PDF), self.uploader, "Spec"),
+        )
+        # The file lies under the project, under a name of its own.
+        folder = Path(settings.MEDIA_ROOT) / "documents" / str(self.project.pk)
+        self.assertEqual(Path(document.file.path).parent, folder)
+        with open(document.file.path, "rb") as kept:
+            self.assertEqual(kept.read(), self.PDF)
+
+    def test_two_files_of_one_name_do_not_overwrite_each_other(self):
+        first, second = self.upload("First"), self.upload("Second")
+        self.assertNotEqual(first.file.path, second.file.path)
+        self.assertTrue(Path(first.file.path).exists())
+        self.assertTrue(Path(second.file.path).exists())
+
+    def test_documents_go_with_their_project_and_their_files_go_with_them(self):
+        first, second = self.upload("First"), self.upload("Second")
+        paths = [first.file.path, second.file.path]
+        self.project.delete()
+        self.assertFalse(Document.objects.exists())
+        self.assertEqual([Path(path).exists() for path in paths], [False, False])
+
+    def test_deleting_a_document_removes_its_file(self):
+        other = self.upload("Other")
+        document = self.upload()
+        path = document.file.path
+        document.delete()
+        self.assertFalse(Path(path).exists())
+        self.assertTrue(Path(other.file.path).exists())
+
+    def test_deleting_the_uploader_leaves_the_document_without_them(self):
+        document = self.upload()
+        self.uploader.delete()
+        document.refresh_from_db()
+        self.assertIsNone(document.uploaded_by)
+        self.assertEqual(document.name, "Spec")
+        self.assertTrue(Path(document.file.path).exists())
+
+
 class ActionTests(TestCase):
     def setUp(self):
         self.actor = User.objects.create_user("alice")
@@ -410,6 +496,7 @@ class RolePermissionTests(TestCase):
                 Membership.Permission.VIEW_PROJECT,
                 Membership.Permission.CHANGE_TASK,
                 Membership.Permission.EDIT_BUDGET,
+                Membership.Permission.ADD_DOCUMENT,
             },
         )
 
@@ -480,6 +567,7 @@ class RolePermissionTests(TestCase):
                 Membership.Permission.VIEW_PROJECT,
                 Membership.Permission.CHANGE_TASK,
                 Membership.Permission.EDIT_BUDGET,
+                Membership.Permission.ADD_DOCUMENT,
             },
         )
 
@@ -493,6 +581,19 @@ class RolePermissionTests(TestCase):
             with self.subTest(role=role):
                 self.assertIs(
                     self.membership(role).has_perm(Membership.Permission.EDIT_BUDGET),
+                    allowed,
+                )
+
+    def test_whoever_works_in_the_project_adds_documents(self):
+        for role, allowed in (
+            (Membership.Role.OWNER, True),
+            (Membership.Role.ADMIN, True),
+            (Membership.Role.MEMBER, True),
+            (Membership.Role.VIEWER, False),
+        ):
+            with self.subTest(role=role):
+                self.assertIs(
+                    self.membership(role).has_perm(Membership.Permission.ADD_DOCUMENT),
                     allowed,
                 )
 

@@ -1,4 +1,6 @@
+import uuid
 from datetime import date
+from pathlib import Path
 
 from django.conf import settings
 from django.contrib.auth.models import AbstractUser
@@ -102,17 +104,29 @@ class Membership(models.Model):
         REVIEW_TASK = "review_task", "Review task"
         MANAGE_CHECKPOINTS = "manage_checkpoints", "Manage checkpoints"
         EDIT_BUDGET = "edit_budget", "Edit budget"
+        ADD_DOCUMENT = "add_document", "Add document"
 
     # One place says what a role may do, and the endpoints ask only this table:
     # the lead alone changes the project, its participants, its tasks and its
-    # checkpoints, and whoever does a task says how far it is and edits the budget.
+    # checkpoints, and whoever does a task says how far it is, edits the budget
+    # and adds documents.
     ROLE_PERMISSIONS = {
         Role.OWNER: frozenset(Permission),
         Role.ADMIN: frozenset(
-            {Permission.VIEW_PROJECT, Permission.CHANGE_TASK, Permission.EDIT_BUDGET}
+            {
+                Permission.VIEW_PROJECT,
+                Permission.CHANGE_TASK,
+                Permission.EDIT_BUDGET,
+                Permission.ADD_DOCUMENT,
+            }
         ),
         Role.MEMBER: frozenset(
-            {Permission.VIEW_PROJECT, Permission.CHANGE_TASK, Permission.EDIT_BUDGET}
+            {
+                Permission.VIEW_PROJECT,
+                Permission.CHANGE_TASK,
+                Permission.EDIT_BUDGET,
+                Permission.ADD_DOCUMENT,
+            }
         ),
         Role.VIEWER: frozenset({Permission.VIEW_PROJECT}),
     }
@@ -406,6 +420,42 @@ class BudgetItem(models.Model):
         return self.name
 
 
+def document_path(instance, filename) -> str:
+    """Where an uploaded file is kept: under its project, under a name of its
+    own, so that no two files overwrite each other and no path comes along."""
+    return f"documents/{instance.project_id}/{uuid.uuid4().hex}{Path(filename).suffix.lower()}"
+
+
+class Document(models.Model):
+    """One file kept for a project, on the server's disk."""
+
+    project = models.ForeignKey(
+        Project, on_delete=models.CASCADE, related_name="documents"
+    )
+    # The name it is listed and downloaded under; the file itself lies under a
+    # name of its own.
+    name = models.CharField(max_length=200)
+    file = models.FileField(upload_to=document_path, max_length=255)
+    # Its size in bytes.
+    size = models.PositiveBigIntegerField()
+    # Whoever uploaded it; None once that account is gone.
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="documents",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        # The documents of a project read newest first.
+        ordering = ["-created_at", "-pk"]
+
+    def __str__(self):
+        return self.name
+
+
 class Action(models.Model):
     """Something somebody did in a project, written down as it happened: who,
     when, what, and what it changed from and to."""
@@ -431,6 +481,8 @@ class Action(models.Model):
         BUDGET_ITEM_ADDED = "budget_item_added", "Budget item added"
         BUDGET_ITEM_EDITED = "budget_item_edited", "Budget item edited"
         BUDGET_ITEM_DELETED = "budget_item_deleted", "Budget item deleted"
+        DOCUMENT_UPLOADED = "document_uploaded", "Document uploaded"
+        DOCUMENT_DELETED = "document_deleted", "Document deleted"
 
     project = models.ForeignKey(
         Project, on_delete=models.CASCADE, related_name="actions"
@@ -476,6 +528,8 @@ class Action(models.Model):
                         "budget_item_added",
                         "budget_item_edited",
                         "budget_item_deleted",
+                        "document_uploaded",
+                        "document_deleted",
                     ]
                 ),
                 name="action_verb_valid",
@@ -496,3 +550,10 @@ def unassign_leaving_member(instance, using, **kwargs):
     Checkpoint.objects.using(using).filter(
         project_id=instance.project_id, responsible_id=instance.user_id
     ).update(responsible=None)
+
+
+@receiver(post_delete, sender=Document)
+def remove_the_file(instance, **kwargs):
+    """A document's file goes with its row, whether that row or the whole
+    project is deleted."""
+    instance.file.delete(save=False)

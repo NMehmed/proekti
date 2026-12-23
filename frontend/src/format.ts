@@ -30,6 +30,22 @@ const moneyFormat = new Intl.NumberFormat('bg-BG', {
   maximumFractionDigits: 2,
 })
 
+// A number of at most one decimal, as a person reads it.
+const compactFormat = new Intl.NumberFormat('bg-BG', { maximumFractionDigits: 1 })
+
+// A size in bytes, as a person reads it: "820 B", "12,5 KB", "3,2 MB".
+export function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  const units = ['KB', 'MB', 'GB']
+  let size = bytes / 1024
+  let unit = 0
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024
+    unit += 1
+  }
+  return `${compactFormat.format(size)} ${units[unit]}`
+}
+
 // A sum in euro, as the API gives it ("12500.50"), said as a person reads it.
 export function formatMoney(amount: string): string {
   return moneyFormat.format(Number(amount))
