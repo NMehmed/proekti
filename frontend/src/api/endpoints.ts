@@ -1,15 +1,25 @@
 import { request } from './client'
 import type {
+  Budget,
+  BudgetItem,
+  BudgetItemInput,
   MemberDetails,
   MemberUpdateInput,
   Membership,
   MembershipInput,
   UserProfileInput,
+  ProjectBudgetInput,
   ProjectDetailsInput,
   ProjectStatusInput,
   ProjectWithRole,
   ProjectInput,
+  Action,
+  Checkpoint,
+  CheckpointInput,
+  Reports,
   Task,
+  TaskComment,
+  TaskDecisionInput,
   TaskInput,
   TaskUpdateInput,
   User,
@@ -55,6 +65,33 @@ export const updateProjectStatus = (
 export const updateProject = (projectId: number, payload: ProjectDetailsInput) =>
   request<ProjectWithRole>('PATCH', `/api/projects/${projectId}`, payload)
 
+// Says what is foreseen to be spent; a null budget takes it away.
+export const updateProjectBudget = (
+  projectId: number,
+  payload: ProjectBudgetInput,
+) => request<ProjectWithRole>('PATCH', `/api/projects/${projectId}`, payload)
+
+// The lines of the budget, their sum and what is left of what was planned.
+export const listBudget = (projectId: number) =>
+  request<Budget>('GET', `/api/projects/${projectId}/budget`)
+
+export const createBudgetItem = (projectId: number, payload: BudgetItemInput) =>
+  request<BudgetItem>('POST', `/api/projects/${projectId}/budget/items`, payload)
+
+export const updateBudgetItem = (
+  projectId: number,
+  itemId: number,
+  payload: BudgetItemInput,
+) =>
+  request<BudgetItem>(
+    'PATCH',
+    `/api/projects/${projectId}/budget/items/${itemId}`,
+    payload,
+  )
+
+export const deleteBudgetItem = (projectId: number, itemId: number) =>
+  request<void>('DELETE', `/api/projects/${projectId}/budget/items/${itemId}`)
+
 export const deleteProject = (projectId: number) =>
   request<void>('DELETE', `/api/projects/${projectId}`)
 
@@ -91,6 +128,63 @@ export const updateTask = (
   payload: TaskUpdateInput,
 ) => request<Task>('PATCH', `/api/projects/${projectId}/tasks/${taskId}`, payload)
 
+// Sends a finished task to the lead for review; for the person it is assigned to.
+export const sendTaskForReview = (projectId: number, taskId: number) =>
+  request<Task>('POST', `/api/projects/${projectId}/tasks/${taskId}/review`)
+
+// The lead's answer to a task that waits for review; a return carries what to correct.
+export const decideTaskReview = (
+  projectId: number,
+  taskId: number,
+  payload: TaskDecisionInput,
+) =>
+  request<Task>(
+    'POST',
+    `/api/projects/${projectId}/tasks/${taskId}/review/decision`,
+    payload,
+  )
+
+export const listTaskComments = (projectId: number, taskId: number) =>
+  request<TaskComment[]>('GET', `/api/projects/${projectId}/tasks/${taskId}/comments`)
+
+export const addTaskComment = (projectId: number, taskId: number, text: string) =>
+  request<TaskComment>('POST', `/api/projects/${projectId}/tasks/${taskId}/comments`, {
+    text,
+  })
+
+// The lead's overview of the reports in a project: what waits for them and
+// what every participant reported last.
+export const listReports = (projectId: number) =>
+  request<Reports>('GET', `/api/projects/${projectId}/reports`)
+
 // Deletes a task; for the lead of the project.
 export const deleteTask = (projectId: number, taskId: number) =>
   request<void>('DELETE', `/api/projects/${projectId}/tasks/${taskId}`)
+
+// The checkpoints of a project, by their deadlines; for everybody who sees the project.
+export const listCheckpoints = (projectId: number) =>
+  request<Checkpoint[]>('GET', `/api/projects/${projectId}/checkpoints`)
+
+// Adds a checkpoint; for the lead of the project.
+export const createCheckpoint = (projectId: number, payload: CheckpointInput) =>
+  request<Checkpoint>('POST', `/api/projects/${projectId}/checkpoints`, payload)
+
+// Changes a checkpoint; for the lead of the project.
+export const updateCheckpoint = (
+  projectId: number,
+  checkpointId: number,
+  payload: CheckpointInput,
+) =>
+  request<Checkpoint>(
+    'PATCH',
+    `/api/projects/${projectId}/checkpoints/${checkpointId}`,
+    payload,
+  )
+
+// Deletes a checkpoint; its tasks stay in the project.
+export const deleteCheckpoint = (projectId: number, checkpointId: number) =>
+  request<void>('DELETE', `/api/projects/${projectId}/checkpoints/${checkpointId}`)
+
+// What was done in a project, newest first; for everybody who sees the project.
+export const listHistory = (projectId: number) =>
+  request<Action[]>('GET', `/api/projects/${projectId}/history`)
