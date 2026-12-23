@@ -5,6 +5,7 @@ import type {
   Membership,
   MembershipInput,
   UserProfileInput,
+  ProjectBudgetInput,
   ProjectDetailsInput,
   ProjectStatusInput,
   ProjectWithRole,
@@ -60,6 +61,12 @@ export const updateProjectStatus = (
 
 export const updateProject = (projectId: number, payload: ProjectDetailsInput) =>
   request<ProjectWithRole>('PATCH', `/api/projects/${projectId}`, payload)
+
+// Says what is foreseen to be spent; a null budget takes it away.
+export const updateProjectBudget = (
+  projectId: number,
+  payload: ProjectBudgetInput,
+) => request<ProjectWithRole>('PATCH', `/api/projects/${projectId}`, payload)
 
 export const deleteProject = (projectId: number) =>
   request<void>('DELETE', `/api/projects/${projectId}`)

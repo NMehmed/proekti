@@ -30,6 +30,10 @@ class Project(models.Model):
     status = models.CharField(
         max_length=20, choices=Status.choices, default=Status.ACTIVE
     )
+    # What the lead foresees to spend on the project, in euro; None until they say.
+    planned_budget = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True
+    )
     members = models.ManyToManyField(
         settings.AUTH_USER_MODEL, through="Membership", related_name="projects"
     )

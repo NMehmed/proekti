@@ -45,6 +45,9 @@ export interface Project {
   status: ProjectStatus
   // The deadline has passed and the project is not finished.
   is_overdue: boolean
+  // What the lead foresees to spend, in euro with both places of the cents;
+  // null until the lead sets it.
+  planned_budget: string | null
   created_at: string
 }
 
@@ -247,6 +250,11 @@ export interface ProjectInput {
 
 export interface ProjectStatusInput {
   status: ProjectStatus
+}
+
+// What the lead says about the planned budget; null takes the budget away.
+export interface ProjectBudgetInput {
+  planned_budget: string | null
 }
 
 // The details of a project, as its lead changes them.

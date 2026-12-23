@@ -5,9 +5,9 @@ from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 from django.test import TransactionTestCase
 
-# The migration that gives a project the moment it was last changed.
+# The migration that gives a project the moment it was last changed; the
+# database is brought up to date right after it.
 MIGRATE_FROM = "0005_project_status"
-MIGRATE_TO = "0006_project_updated_at"
 
 # The migration that gives a report the one who wrote it, and keeps a comment
 # once its author is gone.
@@ -32,10 +32,11 @@ class ProjectUpdatedAtMigrationTests(TransactionTestCase):
             name="Apollo", due_date=date(2027, 1, 1)
         ).pk
 
-        # Bring the column in.
+        # Bring the column in, and everything after it, so that the models of
+        # today can read the row.
         executor = MigrationExecutor(connection)
         executor.loader.build_graph()
-        executor.migrate([(app.label, MIGRATE_TO)])
+        executor.migrate(executor.loader.graph.leaf_nodes())
 
     @classmethod
     def tearDownClass(cls):

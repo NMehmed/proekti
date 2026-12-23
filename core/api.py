@@ -431,6 +431,9 @@ def update_project(request, project_id: int, payload: schemas.ProjectUpdateIn):
         raise HttpError(403, "Only the project lead can change the project.")
     project = membership.project
     changes = payload.model_dump(exclude_none=True)
+    # A budget sent as null is not "nothing sent": it takes the budget away.
+    if "planned_budget" in payload.model_fields_set and payload.planned_budget is None:
+        changes["planned_budget"] = None
     if not changes:
         raise HttpError(400, "Nothing to change.")
     # A deadline that has already passed may stay, but cannot be chosen anew.

@@ -116,6 +116,20 @@ export const messages = {
     reportedOn: 'Задача „{title}“ · отчет на {moment}',
     noReport: 'Без отчет',
   },
+  // What the lead foresees to spend on a project, said by the lead alone.
+  budget: {
+    title: 'Бюджет',
+    planned: 'Планиран бюджет: {amount}',
+    none: 'Все още няма планиран бюджет.',
+    set: 'Задай бюджет',
+    change: 'Промени',
+    amount: 'Сума в евро',
+    amountHint: 'Например 12500,50',
+    // Said while the sum is written, so that the reading is seen before saving.
+    willBe: 'Ще се запише: {amount}',
+    notASum: 'Напиши сума с цифри, например 12500,50.',
+    remove: 'Премахни бюджета',
+  },
   // The stages of a project, made and judged by the lead.
   checkpoints: {
     title: 'Контролни точки',
@@ -174,6 +188,7 @@ export const messages = {
       name: 'име',
       description: 'описание',
       due_date: 'краен срок',
+      planned_budget: 'планиран бюджет',
       status: 'статус',
       responsibilities: 'отговорности',
       title: 'заглавие',

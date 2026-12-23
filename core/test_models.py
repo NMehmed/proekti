@@ -1,4 +1,5 @@
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model
 from django.core.exceptions import ValidationError
@@ -457,6 +458,15 @@ class ProjectStatusTests(TestCase):
             with self.subTest(due_date=due_date, status=status):
                 project = self.make_project(due_date=due_date, status=status)
                 self.assertIs(project.is_overdue, expected)
+
+    def test_a_new_project_starts_without_a_planned_budget(self):
+        project = self.make_project()
+        self.assertIsNone(project.planned_budget)
+        project.planned_budget = Decimal("12500.50")
+        project.save()
+        project.refresh_from_db()
+        # A sum of money is kept to the stotinka.
+        self.assertEqual(project.planned_budget, Decimal("12500.50"))
 
 
 class MemberStatusTests(TestCase):

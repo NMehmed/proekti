@@ -22,3 +22,24 @@ export function formatDate(isoDate: string): string {
   const date = new Date(year, month - 1, day)
   return Number.isNaN(date.getTime()) ? isoDate : dateFormat.format(date)
 }
+
+const moneyFormat = new Intl.NumberFormat('bg-BG', {
+  style: 'currency',
+  currency: 'EUR',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+})
+
+// A sum in euro, as the API gives it ("12500.50"), said as a person reads it.
+export function formatMoney(amount: string): string {
+  return moneyFormat.format(Number(amount))
+}
+
+// What a person typed as a sum, in the form the API takes; null when it is no
+// sum. A comma or a dot may separate the cents, and spaces mean nothing.
+export function parseMoney(text: string): string | null {
+  const typed = text.trim().replace(/\s+/g, '').replace(',', '.')
+  if (!/^\d{1,10}(\.\d{1,2})?$/.test(typed)) return null
+  const [euros, cents = ''] = typed.split('.')
+  return `${euros}.${cents.padEnd(2, '0')}`
+}

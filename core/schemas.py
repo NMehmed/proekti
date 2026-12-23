@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Literal
 
 from django.contrib.auth.password_validation import validate_password
@@ -116,6 +117,8 @@ class ProjectOut(Schema):
     due_date: date
     status: Project.Status
     is_overdue: bool
+    # A sum in euro with both places of the cents; None until the lead sets it.
+    planned_budget: Decimal | None
     created_at: datetime
 
 
@@ -126,12 +129,22 @@ class ProjectUpdateIn(Schema):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = None
     due_date: date | None = None
+    # The sum the lead foresees to spend; sending null takes the budget away.
+    planned_budget: Decimal | None = Field(
+        default=None, ge=0, max_digits=12, decimal_places=2
+    )
 
     @field_validator("name", mode="before")
     @classmethod
     def cut_space(cls, value):
         # A name of spaces is no name.
         return value.strip() if isinstance(value, str) else value
+
+    @field_validator("planned_budget")
+    @classmethod
+    def both_places(cls, value: Decimal | None) -> Decimal | None:
+        # Said with both places of the cents, whether it came as "0.5" or 0.5.
+        return None if value is None else value.quantize(Decimal("0.01"))
 
 
 class ProjectWithRoleOut(ProjectOut):

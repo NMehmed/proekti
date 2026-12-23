@@ -40,6 +40,7 @@ import type {
 } from '../api/types'
 import { useLoad } from '../api/useLoad'
 import { useAuth } from '../auth/authContext'
+import { BudgetCard } from '../components/BudgetCard'
 import { CheckpointDeleteDialog } from '../components/CheckpointDeleteDialog'
 import { CheckpointDialog } from '../components/CheckpointDialog'
 import { CheckpointsCard } from '../components/CheckpointsCard'
@@ -48,6 +49,7 @@ import { MemberDetailsDialog } from '../components/MemberDetailsDialog'
 import { MemberRemoveDialog } from '../components/MemberRemoveDialog'
 import { MemberStatusChip } from '../components/MemberStatusChip'
 import { PageLoader } from '../components/PageLoader'
+import { ProjectBudgetDialog } from '../components/ProjectBudgetDialog'
 import { ProjectDeleteDialog } from '../components/ProjectDeleteDialog'
 import { ProjectEditDialog } from '../components/ProjectEditDialog'
 import { ProjectHistory } from '../components/ProjectHistory'
@@ -119,6 +121,8 @@ export function ProjectPage() {
   const [statusError, setStatusError] = useState('')
   const [editing, setEditing] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  // True while the lead says what is foreseen to be spent.
+  const [changingBudget, setChangingBudget] = useState(false)
   // True while the lead is making a new checkpoint; the others are the
   // checkpoint being changed and the one about to be deleted.
   const [creatingCheckpoint, setCreatingCheckpoint] = useState(false)
@@ -518,6 +522,15 @@ export function ProjectPage() {
         </Box>
       )}
 
+      {/* Everybody who sees the project reads what is foreseen; only its own lead says it. */}
+      {project && (
+        <BudgetCard
+          project={project}
+          canManage={ownsProject}
+          onChange={() => setChangingBudget(true)}
+        />
+      )}
+
       {/* Everybody who sees the project reads its stages; only its own lead makes them. */}
       {project && checkpoints && (
         <CheckpointsCard
@@ -631,6 +644,13 @@ export function ProjectPage() {
         <ProjectEditDialog
           project={project}
           onClose={() => setEditing(false)}
+          onSaved={reloadAll}
+        />
+      )}
+      {changingBudget && project && (
+        <ProjectBudgetDialog
+          project={project}
+          onClose={() => setChangingBudget(false)}
           onSaved={reloadAll}
         />
       )}

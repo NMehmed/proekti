@@ -1,5 +1,5 @@
 import type { Action, ActionVerb } from './api/types'
-import { formatDate } from './format'
+import { formatDate, formatMoney } from './format'
 import { fill, messages } from './messages'
 
 // How a status is said depends on what has it.
@@ -14,6 +14,7 @@ const statusesOf: Partial<Record<ActionVerb, Readonly<Record<string, string>>>> 
 function valueOf(verb: ActionVerb, field: string, value: string | null): string {
   if (!value) return messages.history.nothing
   if (field === 'due_date') return formatDate(value)
+  if (field === 'planned_budget') return formatMoney(value)
   const statuses = statusesOf[verb]
   if (field === 'status' && statuses && value in statuses) return statuses[value]
   return value

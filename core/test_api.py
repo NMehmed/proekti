@@ -1,5 +1,6 @@
 import time
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from unittest import mock
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -455,6 +456,7 @@ class ProjectApiTests(TestCase):
                 "due_date": DUE.isoformat(),
                 "status": "active",
                 "is_overdue": False,
+                "planned_budget": None,
                 "progress": 0,
                 "role": "owner",
                 "lead": {
@@ -670,6 +672,98 @@ class ProjectApiTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.project.refresh_from_db()
         self.assertEqual(self.project.name, "Apollo")
+
+    def test_the_lead_sets_the_planned_budget(self):
+        self.login_as(self.owner)
+        response = self.patch_project(self.project, {"planned_budget": "12500.50"})
+        self.assertEqual(response.status_code, 200)
+        # A sum of money comes back as it was set, with both places of the cents.
+        self.assertEqual(response.json()["planned_budget"], "12500.50")
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.planned_budget, Decimal("12500.50"))
+
+    def test_everybody_who_sees_the_project_reads_the_planned_budget(self):
+        Project.objects.filter(pk=self.project.pk).update(
+            planned_budget=Decimal("12500.50")
+        )
+        for user in (self.admin, self.member, self.viewer, self.outsider):
+            with self.subTest(user=user.username):
+                self.login_as(user)
+                response = self.client.get(self.project_url())
+                self.assertEqual(response.json()["planned_budget"], "12500.50")
+        self.login_as(self.outsider)
+        # The list of projects carries it too.
+        listed = {
+            project["name"]: project["planned_budget"]
+            for project in self.client.get("/api/projects").json()
+        }
+        self.assertEqual(listed, {"Apollo": "12500.50", "Zephyr": None})
+
+    def test_only_the_lead_sets_the_planned_budget(self):
+        for user, expected in (
+            (self.admin, 403),
+            (self.member, 403),
+            (self.viewer, 403),
+            (self.outsider, 403),
+            (self.stranger, 404),
+        ):
+            with self.subTest(user=user.username):
+                self.login_as(user)
+                response = self.patch_project(self.project, {"planned_budget": "12500.50"})
+                self.assertEqual(response.status_code, expected)
+        self.project.refresh_from_db()
+        self.assertIsNone(self.project.planned_budget)
+
+    def test_the_planned_budget_may_be_taken_away(self):
+        Project.objects.filter(pk=self.project.pk).update(
+            planned_budget=Decimal("12500.50")
+        )
+        self.login_as(self.owner)
+        # A change that does not speak of the budget leaves it alone.
+        response = self.patch_project(self.project, {"description": "Skunkworks"})
+        self.assertEqual(response.json()["planned_budget"], "12500.50")
+        response = self.patch_project(self.project, {"planned_budget": None})
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.json()["planned_budget"])
+        self.project.refresh_from_db()
+        self.assertIsNone(self.project.planned_budget)
+
+    def test_a_planned_budget_is_a_sum_in_euro(self):
+        self.login_as(self.owner)
+        for value in ("-1", "10.999", "ten", "", "10000000000.00"):
+            with self.subTest(value=value):
+                response = self.patch_project(self.project, {"planned_budget": value})
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(
+                    response.json()["detail"][0]["loc"],
+                    ["body", "payload", "planned_budget"],
+                )
+        self.project.refresh_from_db()
+        self.assertIsNone(self.project.planned_budget)
+        # Zero is a budget, and a half is said with both places.
+        for value, expected in (
+            ("0", "0.00"),
+            (0.1, "0.10"),
+            ("9999999999.99", "9999999999.99"),
+        ):
+            with self.subTest(value=value):
+                response = self.patch_project(self.project, {"planned_budget": value})
+                self.assertEqual(response.json()["planned_budget"], expected)
+
+    def test_a_change_of_the_planned_budget_is_written_down(self):
+        self.login_as(self.owner)
+        self.patch_project(self.project, {"planned_budget": "12500.50"})
+        # Said again as it is, in one place or two, it is no change.
+        self.patch_project(self.project, {"planned_budget": "12500.5"})
+        self.patch_project(self.project, {"planned_budget": None})
+        # The history is newest first.
+        self.assertEqual(
+            [row["changes"] for row in self.client.get(self.history_url()).json()],
+            [
+                [{"field": "planned_budget", "old": "12500.50", "new": None}],
+                [{"field": "planned_budget", "old": None, "new": "12500.50"}],
+            ],
+        )
 
     def project_url(self):
         return f"/api/projects/{self.project.pk}"
