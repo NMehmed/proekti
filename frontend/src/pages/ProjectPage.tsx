@@ -30,6 +30,8 @@ import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom'
 import * as api from '../api/endpoints'
 import { errorMessage } from '../api/client'
 import type {
+  BudgetItem,
+  Checkpoint,
   MemberDetails,
   MemberStatus,
   Membership,
@@ -39,20 +41,30 @@ import type {
 } from '../api/types'
 import { useLoad } from '../api/useLoad'
 import { useAuth } from '../auth/authContext'
+import { BudgetCard } from '../components/BudgetCard'
+import { BudgetItemDeleteDialog } from '../components/BudgetItemDeleteDialog'
+import { BudgetItemDialog } from '../components/BudgetItemDialog'
+import { CheckpointDeleteDialog } from '../components/CheckpointDeleteDialog'
+import { CheckpointDialog } from '../components/CheckpointDialog'
+import { CheckpointsCard } from '../components/CheckpointsCard'
 import { MemberAddDialog } from '../components/MemberAddDialog'
 import { MemberDetailsDialog } from '../components/MemberDetailsDialog'
 import { MemberRemoveDialog } from '../components/MemberRemoveDialog'
 import { MemberStatusChip } from '../components/MemberStatusChip'
 import { PageLoader } from '../components/PageLoader'
+import { ProjectBudgetDialog } from '../components/ProjectBudgetDialog'
 import { ProjectDeleteDialog } from '../components/ProjectDeleteDialog'
 import { ProjectEditDialog } from '../components/ProjectEditDialog'
+import { ProjectHistory } from '../components/ProjectHistory'
 import { ProjectProgress } from '../components/ProjectProgress'
+import { ProjectReports } from '../components/ProjectReports'
 import { ProjectStatusChips } from '../components/ProjectStatusChips'
 import { RoleChip } from '../components/RoleChip'
 import { StatusChip } from '../components/StatusChip'
 import { TaskCreateDialog } from '../components/TaskCreateDialog'
 import { TaskDetailsDialog } from '../components/TaskDetailsDialog'
 import { TaskEditDialog } from '../components/TaskEditDialog'
+import { TaskReviewChip } from '../components/TaskReviewChip'
 import { formatDate, formatMoment } from '../format'
 import { fill, messages } from '../messages'
 import { fullName, nameWithUsername } from '../user'
@@ -60,11 +72,12 @@ import { fullName, nameWithUsername } from '../user'
 const projectStatuses: ProjectStatus[] = ['active', 'paused', 'finished']
 const memberStatuses: MemberStatus[] = ['active', 'inactive']
 
-// "mine" leaves only the tasks given to the signed-in user.
-type TaskFilter = 'all' | 'mine'
+// "mine" leaves only the tasks given to the signed-in user, "review" only those
+// that wait for the lead.
+type TaskFilter = 'all' | 'mine' | 'review'
 
 // In the order the filters are offered.
-const taskFilters: TaskFilter[] = ['all', 'mine']
+const taskFilters: TaskFilter[] = ['all', 'mine', 'review']
 
 const taskFilterLabels: Record<TaskFilter, string> = messages.tasks.filters
 
@@ -111,6 +124,18 @@ export function ProjectPage() {
   const [statusError, setStatusError] = useState('')
   const [editing, setEditing] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  // True while the lead says what is foreseen to be spent.
+  const [changingBudget, setChangingBudget] = useState(false)
+  // True while a line of the budget is being added; the others are the line
+  // being changed and the one about to be deleted.
+  const [addingItem, setAddingItem] = useState(false)
+  const [editingItem, setEditingItem] = useState<BudgetItem | null>(null)
+  const [deletingItem, setDeletingItem] = useState<BudgetItem | null>(null)
+  // True while the lead is making a new checkpoint; the others are the
+  // checkpoint being changed and the one about to be deleted.
+  const [creatingCheckpoint, setCreatingCheckpoint] = useState(false)
+  const [editingCheckpoint, setEditingCheckpoint] = useState<Checkpoint | null>(null)
+  const [deletingCheckpoint, setDeletingCheckpoint] = useState<Checkpoint | null>(null)
   // The participant the lead is about to remove; null when nobody is.
   const [removing, setRemoving] = useState<Membership | null>(null)
   // The participant whose details the lead is looking at; null when nobody is.
@@ -126,21 +151,50 @@ export function ProjectPage() {
         api.getProject(id),
         api.listMembers(id),
         api.listTasks(id),
+        api.listCheckpoints(id),
+        api.listHistory(id),
+        api.listBudget(id),
       ]),
     [id],
   )
   const { data, error, reload } = useLoad(loadProject, String(id))
+  // The overview of the reports is asked for only by a project lead, since the
+  // server refuses it to everybody else.
+  const loadReports = useCallback(() => api.listReports(id), [id])
+  const { data: reports, error: reportsError, reload: reloadReports } = useLoad(
+    loadReports,
+    user?.is_project_lead ? String(id) : null,
+  )
 
   const project = data?.[0]
   const members = data?.[1]
   const tasks = data?.[2]
+  const checkpoints = data?.[3]
+  const actions = data?.[4]
+  const budget = data?.[5]
   // Only the project's own lead changes or deletes it and hands out its tasks.
   // A lead who is not in the project may look, but not act: the role is null then.
   const ownsProject = project?.role === 'owner'
   const myMembership = members?.find((member) => member.user.id === user?.id)
-  const shownTasks = tasks?.filter(
-    (task) => taskFilter === 'all' || task.assignee?.id === user?.id,
+  // "Mine" means something only for somebody who is in the project, and what
+  // waits for a review only for its lead.
+  const offeredTaskFilters = taskFilters.filter(
+    (option) =>
+      option === 'all' ||
+      (option === 'mine' && Boolean(myMembership)) ||
+      (option === 'review' && ownsProject),
   )
+  const shownTasks = tasks?.filter((task) => {
+    if (taskFilter === 'mine') return task.assignee?.id === user?.id
+    if (taskFilter === 'review') return task.review_requested_at !== null
+    return true
+  })
+
+  // Called after anything changed: it may show in the overview of the reports too.
+  function reloadAll() {
+    reload()
+    reloadReports()
+  }
 
   async function changeStatus(status: ProjectStatus) {
     setSavingStatus(true)
@@ -168,6 +222,13 @@ export function ProjectPage() {
     } finally {
       setSavingMyStatus(false)
     }
+  }
+
+  // A task pressed on a checkpoint or on the reports is read in its window,
+  // as from the task list.
+  function openTask(taskId: number) {
+    const task = tasks?.find((candidate) => candidate.id === taskId)
+    if (task) setViewingTask(task)
   }
 
   return (
@@ -403,8 +464,7 @@ export function ProjectPage() {
               </CardContent>
             ) : (
               <>
-                {/* "Mine" means something only for somebody who is in the project. */}
-                {myMembership && (
+                {offeredTaskFilters.length > 1 && (
                   <Box sx={{ px: 2, pt: 1.5 }}>
                     <ToggleButtonGroup
                       exclusive
@@ -416,7 +476,7 @@ export function ProjectPage() {
                       }}
                       aria-label={messages.tasks.filterLabel}
                     >
-                      {taskFilters.map((option) => (
+                      {offeredTaskFilters.map((option) => (
                         <ToggleButton key={option} value={option}>
                           {taskFilterLabels[option]}
                         </ToggleButton>
@@ -426,7 +486,11 @@ export function ProjectPage() {
                 )}
                 {shownTasks?.length === 0 ? (
                   <Box sx={{ p: 2 }}>
-                    <Alert severity="info">{messages.tasks.noneMine}</Alert>
+                    <Alert severity="info">
+                      {taskFilter === 'review'
+                        ? messages.tasks.noneForReview
+                        : messages.tasks.noneMine}
+                    </Alert>
                   </Box>
                 ) : (
                   <List>
@@ -454,7 +518,10 @@ export function ProjectPage() {
                             }
                           />
                         </ListItemButton>
-                        <StatusChip status={task.status} />
+                        <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                          <TaskReviewChip task={task} />
+                          <StatusChip status={task.status} />
+                        </Stack>
                       </ListItem>
                     ))}
                   </List>
@@ -465,18 +532,66 @@ export function ProjectPage() {
         </Box>
       )}
 
+      {/* Everybody who sees the project reads the budget; its own lead says what
+          is planned, and whoever works in the project adds the lines. */}
+      {project && budget && (
+        <BudgetCard
+          project={project}
+          budget={budget}
+          canManage={ownsProject}
+          // Whoever is in the project and does not only watch may change the lines.
+          canEdit={project.role !== null && project.role !== 'viewer'}
+          onPlannedChange={() => setChangingBudget(true)}
+          onAdd={() => setAddingItem(true)}
+          onChange={setEditingItem}
+          onDelete={setDeletingItem}
+        />
+      )}
+
+      {/* Everybody who sees the project reads its stages; only its own lead makes them. */}
+      {project && checkpoints && (
+        <CheckpointsCard
+          checkpoints={checkpoints}
+          canManage={ownsProject}
+          onCreate={() => setCreatingCheckpoint(true)}
+          onChange={setEditingCheckpoint}
+          onDelete={setDeletingCheckpoint}
+          onOpenTask={openTask}
+        />
+      )}
+
+      {/* The overview of the reports is for leads: the project's own and one looking in. */}
+      {user?.is_project_lead && reportsError && (
+        <Alert
+          severity="error"
+          action={
+            <Button color="inherit" size="small" onClick={reloadReports}>
+              {messages.common.retry}
+            </Button>
+          }
+        >
+          {reportsError}
+        </Alert>
+      )}
+      {project && tasks && reports && user?.is_project_lead && (
+        <ProjectReports reports={reports} onOpenTask={openTask} />
+      )}
+
+      {/* The history is for everybody who sees the project, and it is only read. */}
+      {project && actions && <ProjectHistory actions={actions} />}
+
       <MemberAddDialog
         open={addingMember}
         projectId={id}
         members={members ?? []}
         onClose={() => setAddingMember(false)}
-        onAdded={reload}
+        onAdded={reloadAll}
       />
       {removing && (
         <MemberRemoveDialog
           member={removing}
           onClose={() => setRemoving(null)}
-          onRemoved={reload}
+          onRemoved={reloadAll}
         />
       )}
       {viewing && (
@@ -484,7 +599,7 @@ export function ProjectPage() {
           member={viewing}
           tasks={tasks ?? []}
           onClose={() => setViewing(null)}
-          onSaved={reload}
+          onSaved={reloadAll}
         />
       )}
       <TaskCreateDialog
@@ -492,7 +607,7 @@ export function ProjectPage() {
         projectId={id}
         members={members ?? []}
         onClose={() => setCreatingTask(false)}
-        onCreated={reload}
+        onCreated={reloadAll}
       />
       {viewingTask &&
         // The lead corrects everything and may delete; the others only read
@@ -502,8 +617,8 @@ export function ProjectPage() {
             task={viewingTask}
             members={members ?? []}
             onClose={() => setViewingTask(null)}
-            onSaved={reload}
-            onDeleted={reload}
+            onSaved={reloadAll}
+            onDeleted={reloadAll}
           />
         ) : (
           <TaskDetailsDialog
@@ -513,15 +628,68 @@ export function ProjectPage() {
               project?.role !== 'viewer' &&
               viewingTask.assignee?.id === user?.id
             }
+            // Whoever is in the project and does not only watch may comment.
+            canComment={project?.role !== null && project?.role !== 'viewer'}
             onClose={() => setViewingTask(null)}
-            onSaved={reload}
+            onSaved={reloadAll}
           />
         ))}
+      {(creatingCheckpoint || editingCheckpoint) && (
+        <CheckpointDialog
+          projectId={id}
+          checkpoint={editingCheckpoint}
+          members={members ?? []}
+          tasks={tasks ?? []}
+          onClose={() => {
+            setCreatingCheckpoint(false)
+            setEditingCheckpoint(null)
+          }}
+          onSaved={reloadAll}
+        />
+      )}
+      {deletingCheckpoint && (
+        <CheckpointDeleteDialog
+          checkpoint={deletingCheckpoint}
+          onClose={() => setDeletingCheckpoint(null)}
+          onDeleted={() => {
+            setDeletingCheckpoint(null)
+            reload()
+          }}
+        />
+      )}
       {editing && project && (
         <ProjectEditDialog
           project={project}
           onClose={() => setEditing(false)}
-          onSaved={reload}
+          onSaved={reloadAll}
+        />
+      )}
+      {changingBudget && project && (
+        <ProjectBudgetDialog
+          project={project}
+          onClose={() => setChangingBudget(false)}
+          onSaved={reloadAll}
+        />
+      )}
+      {(addingItem || editingItem) && (
+        <BudgetItemDialog
+          projectId={id}
+          item={editingItem}
+          onClose={() => {
+            setAddingItem(false)
+            setEditingItem(null)
+          }}
+          onSaved={reloadAll}
+        />
+      )}
+      {deletingItem && (
+        <BudgetItemDeleteDialog
+          item={deletingItem}
+          onClose={() => setDeletingItem(null)}
+          onDeleted={() => {
+            setDeletingItem(null)
+            reloadAll()
+          }}
         />
       )}
       {deleting && project && (

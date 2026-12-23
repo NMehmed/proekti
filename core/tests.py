@@ -124,6 +124,7 @@ class SchemaTests(TestCase):
                 "due_date": DUE.isoformat(),
                 "status": "active",
                 "is_overdue": False,
+                "planned_budget": None,
             },
         )
         self.assertEqual(created_at, api_timestamp(zephyr.created_at))
@@ -226,6 +227,12 @@ class SchemaTests(TestCase):
                 },
                 "created_at": api_timestamp(task.created_at),
                 "updated_at": api_timestamp(task.updated_at),
+                "review_requested_at": None,
+                "review_decision": "",
+                "review_decided_at": None,
+                "report": "",
+                "report_at": None,
+                "report_by": None,
             },
         )
 
