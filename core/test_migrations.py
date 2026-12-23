@@ -5,14 +5,20 @@ from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 from django.test import TransactionTestCase
 
-# The migration that gives a project the moment it was last changed; the
-# database is brought up to date right after it.
+# The migration that gives a project the moment it was last changed.
 MIGRATE_FROM = "0005_project_status"
 
 # The migration that gives a report the one who wrote it, and keeps a comment
 # once its author is gone.
 REPORTS_MIGRATE_FROM = "0014_action"
-REPORTS_MIGRATE_TO = "0015_report_writer_and_comment_author"
+
+
+def migrate_to_the_end():
+    """Bring the database up to date. The tests read rows through the models of
+    today, which know every table and column, so nothing may be left out."""
+    executor = MigrationExecutor(connection)
+    executor.loader.build_graph()
+    executor.migrate(executor.loader.graph.leaf_nodes())
 
 
 # Not TestCase: its class-level transaction does not allow the schema editor on SQLite.
@@ -31,18 +37,13 @@ class ProjectUpdatedAtMigrationTests(TransactionTestCase):
         cls.project_id = Project.objects.create(
             name="Apollo", due_date=date(2027, 1, 1)
         ).pk
-
-        # Bring the column in, and everything after it, so that the models of
-        # today can read the row.
-        executor = MigrationExecutor(connection)
-        executor.loader.build_graph()
-        executor.migrate(executor.loader.graph.leaf_nodes())
+        # Bring the column in.
+        migrate_to_the_end()
 
     @classmethod
     def tearDownClass(cls):
         # Leave the database in its final state for the rest of the test run.
-        executor = MigrationExecutor(connection)
-        executor.migrate(executor.loader.graph.leaf_nodes())
+        migrate_to_the_end()
         super().tearDownClass()
 
     def test_an_older_project_is_last_changed_when_it_was_made(self):
@@ -53,8 +54,8 @@ class ProjectUpdatedAtMigrationTests(TransactionTestCase):
 
 # Not TestCase: its class-level transaction does not allow the schema editor on SQLite.
 class AtTheReportWriterMigration(TransactionTestCase):
-    """The database as it stands right after the migration that gives a report
-    its writer, with a reported task and a comment made before it. The tables
+    """A reported task and a comment made before the migration that gives a
+    report its writer, in a database brought up to date afterwards. The tables
     are emptied after every test, so each test class goes there again."""
 
     @classmethod
@@ -89,17 +90,13 @@ class AtTheReportWriterMigration(TransactionTestCase):
         comment = TaskComment.objects.create(task=task, author=user, text="A note")
         cls.user_id = user.pk
         cls.task_id, cls.unassigned_id, cls.comment_id = task.pk, unassigned.pk, comment.pk
-
         # Bring the change in.
-        executor = MigrationExecutor(connection)
-        executor.loader.build_graph()
-        executor.migrate([(app.label, REPORTS_MIGRATE_TO)])
+        migrate_to_the_end()
 
     @classmethod
     def tearDownClass(cls):
         # Leave the database in its final state for the rest of the test run.
-        executor = MigrationExecutor(connection)
-        executor.migrate(executor.loader.graph.leaf_nodes())
+        migrate_to_the_end()
         super().tearDownClass()
 
 

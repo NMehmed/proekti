@@ -14,7 +14,7 @@ const statusesOf: Partial<Record<ActionVerb, Readonly<Record<string, string>>>> 
 function valueOf(verb: ActionVerb, field: string, value: string | null): string {
   if (!value) return messages.history.nothing
   if (field === 'due_date') return formatDate(value)
-  if (field === 'planned_budget') return formatMoney(value)
+  if (field === 'planned_budget' || field === 'amount') return formatMoney(value)
   const statuses = statusesOf[verb]
   if (field === 'status' && statuses && value in statuses) return statuses[value]
   return value

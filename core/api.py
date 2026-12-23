@@ -1,4 +1,5 @@
 from datetime import date
+from decimal import Decimal
 
 from django.contrib.auth import authenticate, get_user_model, login, logout
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -12,7 +13,7 @@ from ninja.security import django_auth
 from ninja.utils import check_csrf
 
 from . import login_attempts, schemas
-from .models import Action, Checkpoint, Membership, Project, Task, TaskComment
+from .models import Action, BudgetItem, Checkpoint, Membership, Project, Task, TaskComment
 
 User = get_user_model()
 
@@ -178,6 +179,27 @@ def checkpoint_details(checkpoint: Checkpoint, tasks=None) -> dict:
     }
 
 
+def budget_details(project: Project, hide_emails=False) -> dict:
+    """The budget of a project as it is shown: its lines in the order they were
+    made, what they come to, and what is left of what was planned."""
+    items = [
+        schemas.BudgetItemOut.model_validate(item).model_dump()
+        for item in project.budget_items.select_related("updated_by")
+    ]
+    if hide_emails:
+        # A lead who is not in the project does not get the emails.
+        items = without_emails(items, "updated_by")
+    # Counted line by line, so that no cent is lost on the way.
+    total = sum((item["amount"] for item in items), Decimal("0.00"))
+    planned = project.planned_budget
+    return {
+        "items": items,
+        "total": total,
+        "planned_budget": planned,
+        "remaining": planned - total if planned is not None else None,
+    }
+
+
 # How much of a text the history keeps; the whole of it stays where it was written.
 KEPT_TEXT = 200
 
@@ -225,8 +247,8 @@ def log_action(project_id: int, actor, verb, target_title="", changes=None) -> N
 def project_last_activity(project_ids) -> dict:
     """When something last happened in each project, by id.
 
-    That is the project's own last save, or else a task or a checkpoint being made
-    or changed, or else a participant being added.
+    That is the project's own last save, or else a task, a checkpoint or a line
+    of the budget being made or changed, or else a participant being added.
 
     Deleting is not seen here, because the row is gone; so every endpoint that
     deletes something in a project touches the project's own updated_at.
@@ -237,6 +259,7 @@ def project_last_activity(project_ids) -> dict:
     for model, moment in (
         (Task, "updated_at"),
         (Checkpoint, "updated_at"),
+        (BudgetItem, "updated_at"),
         (Membership, "created_at"),
     ):
         for project_id, happened in (
@@ -1097,6 +1120,91 @@ def delete_checkpoint(request, project_id: int, checkpoint_id: int):
         log_action(
             project_id, request.auth, Action.Verb.CHECKPOINT_DELETED, checkpoint.title
         )
+    return 204, None
+
+
+@projects_router.get("/{project_id}/budget", response=schemas.BudgetOut)
+def list_budget(request, project_id: int):
+    """The budget of a project, for everybody who sees the project to read."""
+    project, requester = visible_project(request, project_id)
+    return budget_details(project, hide_emails=requester is None)
+
+
+@projects_router.post(
+    "/{project_id}/budget/items", response={201: schemas.BudgetItemOut}
+)
+def create_budget_item(request, project_id: int, payload: schemas.BudgetItemIn):
+    """Adds a line to the budget; whoever works in the project may."""
+    membership = acting_membership(request, project_id)
+    if not membership.has_perm(Membership.Permission.EDIT_BUDGET):
+        raise HttpError(403, "Only participants can change the budget.")
+    # A line of the budget is something that happened in the project.
+    with transaction.atomic():
+        item = BudgetItem.objects.create(
+            project_id=project_id, updated_by=request.auth, **payload.model_dump()
+        )
+        log_action(project_id, request.auth, Action.Verb.BUDGET_ITEM_ADDED, item.name)
+    return 201, item
+
+
+@projects_router.patch(
+    "/{project_id}/budget/items/{item_id}", response=schemas.BudgetItemOut
+)
+def update_budget_item(
+    request, project_id: int, item_id: int, payload: schemas.BudgetItemUpdateIn
+):
+    membership = acting_membership(request, project_id)
+    if not membership.has_perm(Membership.Permission.EDIT_BUDGET):
+        raise HttpError(403, "Only participants can change the budget.")
+    try:
+        item = BudgetItem.objects.select_related("updated_by").get(
+            pk=item_id, project_id=project_id
+        )
+    except BudgetItem.DoesNotExist:
+        raise HttpError(404, "Budget item not found.") from None
+    # Only what was sent is changed; neither the name nor the sum can be emptied.
+    changes = payload.model_dump(exclude_unset=True)
+    if not changes:
+        raise HttpError(400, "Nothing to change.")
+    for field in ("name", "amount"):
+        if field in changes and changes[field] is None:
+            raise DjangoValidationError({field: ["This field cannot be null."]})
+    # How the line was, for the history.
+    def state():
+        return {field: getattr(item, field) for field in changes}
+
+    before = state()
+    for field, value in changes.items():
+        setattr(item, field, value)
+    made = changes_between(before, state())
+    # Whoever changed it last is said, even when they only sent it as it was.
+    item.updated_by = request.auth
+    with transaction.atomic():
+        # updated_at moves only when it is named here; it makes the change an activity.
+        item.save(update_fields=[*changes, "updated_by", "updated_at"])
+        if made:
+            log_action(
+                project_id, request.auth, Action.Verb.BUDGET_ITEM_EDITED, item.name, made
+            )
+    return item
+
+
+@projects_router.delete(
+    "/{project_id}/budget/items/{item_id}", response={204: None}
+)
+def delete_budget_item(request, project_id: int, item_id: int):
+    membership = acting_membership(request, project_id)
+    if not membership.has_perm(Membership.Permission.EDIT_BUDGET):
+        raise HttpError(403, "Only participants can change the budget.")
+    try:
+        item = BudgetItem.objects.get(pk=item_id, project_id=project_id)
+    except BudgetItem.DoesNotExist:
+        raise HttpError(404, "Budget item not found.") from None
+    # Deleting a line is something that happened in the project; its name stays in the history.
+    with transaction.atomic():
+        item.delete()
+        Project.objects.filter(pk=project_id).update(updated_at=timezone.now())
+        log_action(project_id, request.auth, Action.Verb.BUDGET_ITEM_DELETED, item.name)
     return 204, None
 
 

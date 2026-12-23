@@ -101,17 +101,18 @@ class Membership(models.Model):
         DELETE_TASK = "delete_task", "Delete task"
         REVIEW_TASK = "review_task", "Review task"
         MANAGE_CHECKPOINTS = "manage_checkpoints", "Manage checkpoints"
+        EDIT_BUDGET = "edit_budget", "Edit budget"
 
     # One place says what a role may do, and the endpoints ask only this table:
     # the lead alone changes the project, its participants, its tasks and its
-    # checkpoints, and whoever does a task says how far it is.
+    # checkpoints, and whoever does a task says how far it is and edits the budget.
     ROLE_PERMISSIONS = {
         Role.OWNER: frozenset(Permission),
         Role.ADMIN: frozenset(
-            {Permission.VIEW_PROJECT, Permission.CHANGE_TASK}
+            {Permission.VIEW_PROJECT, Permission.CHANGE_TASK, Permission.EDIT_BUDGET}
         ),
         Role.MEMBER: frozenset(
-            {Permission.VIEW_PROJECT, Permission.CHANGE_TASK}
+            {Permission.VIEW_PROJECT, Permission.CHANGE_TASK, Permission.EDIT_BUDGET}
         ),
         Role.VIEWER: frozenset({Permission.VIEW_PROJECT}),
     }
@@ -372,6 +373,39 @@ class Checkpoint(models.Model):
         return self.title
 
 
+class BudgetItem(models.Model):
+    """One line of a project's budget: what went, or goes, into one thing."""
+
+    project = models.ForeignKey(
+        Project, on_delete=models.CASCADE, related_name="budget_items"
+    )
+    name = models.CharField(max_length=200)
+    # A sum in euro; a line that costs nothing is no line.
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    # Whoever changed it last, the making included; None once that account is gone.
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="budget_items",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0), name="budget_item_amount_positive"
+            ),
+        ]
+        # The lines of a budget read in the order they were made.
+        ordering = ["created_at", "pk"]
+
+    def __str__(self):
+        return self.name
+
+
 class Action(models.Model):
     """Something somebody did in a project, written down as it happened: who,
     when, what, and what it changed from and to."""
@@ -394,6 +428,9 @@ class Action(models.Model):
         CHECKPOINT_CREATED = "checkpoint_created", "Checkpoint created"
         CHECKPOINT_EDITED = "checkpoint_edited", "Checkpoint edited"
         CHECKPOINT_DELETED = "checkpoint_deleted", "Checkpoint deleted"
+        BUDGET_ITEM_ADDED = "budget_item_added", "Budget item added"
+        BUDGET_ITEM_EDITED = "budget_item_edited", "Budget item edited"
+        BUDGET_ITEM_DELETED = "budget_item_deleted", "Budget item deleted"
 
     project = models.ForeignKey(
         Project, on_delete=models.CASCADE, related_name="actions"
@@ -436,6 +473,9 @@ class Action(models.Model):
                         "checkpoint_created",
                         "checkpoint_edited",
                         "checkpoint_deleted",
+                        "budget_item_added",
+                        "budget_item_edited",
+                        "budget_item_deleted",
                     ]
                 ),
                 name="action_verb_valid",

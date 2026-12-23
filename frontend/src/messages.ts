@@ -116,7 +116,8 @@ export const messages = {
     reportedOn: 'Задача „{title}“ · отчет на {moment}',
     noReport: 'Без отчет',
   },
-  // What the lead foresees to spend on a project, said by the lead alone.
+  // What the lead foresees to spend on a project, said by the lead alone, and
+  // its lines, added by whoever works in the project.
   budget: {
     title: 'Бюджет',
     planned: 'Планиран бюджет: {amount}',
@@ -129,6 +130,21 @@ export const messages = {
     willBe: 'Ще се запише: {amount}',
     notASum: 'Напиши сума с цифри, например 12500,50.',
     remove: 'Премахни бюджета',
+    addItem: 'Добави перо',
+    editItem: 'Промени перо',
+    noItems: 'Все още няма пера.',
+    itemName: 'Име на перото',
+    nameNeeded: 'Напиши име на перото.',
+    sumNeeded: 'Напиши сума над нула.',
+    sumAboveZero: 'Сумата на едно перо е над нула.',
+    changedBy: 'Променено от {name} на {moment}',
+    changedByNobody: 'Променено на {moment}',
+    total: 'Общ разход: {amount}',
+    remaining: 'Остават: {amount}',
+    overBudget: 'Над бюджет с: {amount}',
+    deleteItemTitle: 'Да се изтрие ли перото?',
+    deleteItemQuestion:
+      'Перо „{name}“ ({amount}) се изтрива завинаги. Това не може да се отмени.',
   },
   // The stages of a project, made and judged by the lead.
   checkpoints: {
@@ -183,9 +199,13 @@ export const messages = {
       checkpoint_created: 'създаде контролна точка „{target}“',
       checkpoint_edited: 'промени контролна точка „{target}“',
       checkpoint_deleted: 'изтри контролна точка „{target}“',
+      budget_item_added: 'добави перо „{target}“',
+      budget_item_edited: 'промени перо „{target}“',
+      budget_item_deleted: 'изтри перо „{target}“',
     },
     fields: {
       name: 'име',
+      amount: 'сума',
       description: 'описание',
       due_date: 'краен срок',
       planned_budget: 'планиран бюджет',

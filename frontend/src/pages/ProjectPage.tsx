@@ -30,6 +30,7 @@ import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom'
 import * as api from '../api/endpoints'
 import { errorMessage } from '../api/client'
 import type {
+  BudgetItem,
   Checkpoint,
   MemberDetails,
   MemberStatus,
@@ -41,6 +42,8 @@ import type {
 import { useLoad } from '../api/useLoad'
 import { useAuth } from '../auth/authContext'
 import { BudgetCard } from '../components/BudgetCard'
+import { BudgetItemDeleteDialog } from '../components/BudgetItemDeleteDialog'
+import { BudgetItemDialog } from '../components/BudgetItemDialog'
 import { CheckpointDeleteDialog } from '../components/CheckpointDeleteDialog'
 import { CheckpointDialog } from '../components/CheckpointDialog'
 import { CheckpointsCard } from '../components/CheckpointsCard'
@@ -123,6 +126,11 @@ export function ProjectPage() {
   const [deleting, setDeleting] = useState(false)
   // True while the lead says what is foreseen to be spent.
   const [changingBudget, setChangingBudget] = useState(false)
+  // True while a line of the budget is being added; the others are the line
+  // being changed and the one about to be deleted.
+  const [addingItem, setAddingItem] = useState(false)
+  const [editingItem, setEditingItem] = useState<BudgetItem | null>(null)
+  const [deletingItem, setDeletingItem] = useState<BudgetItem | null>(null)
   // True while the lead is making a new checkpoint; the others are the
   // checkpoint being changed and the one about to be deleted.
   const [creatingCheckpoint, setCreatingCheckpoint] = useState(false)
@@ -145,6 +153,7 @@ export function ProjectPage() {
         api.listTasks(id),
         api.listCheckpoints(id),
         api.listHistory(id),
+        api.listBudget(id),
       ]),
     [id],
   )
@@ -162,6 +171,7 @@ export function ProjectPage() {
   const tasks = data?.[2]
   const checkpoints = data?.[3]
   const actions = data?.[4]
+  const budget = data?.[5]
   // Only the project's own lead changes or deletes it and hands out its tasks.
   // A lead who is not in the project may look, but not act: the role is null then.
   const ownsProject = project?.role === 'owner'
@@ -522,12 +532,19 @@ export function ProjectPage() {
         </Box>
       )}
 
-      {/* Everybody who sees the project reads what is foreseen; only its own lead says it. */}
-      {project && (
+      {/* Everybody who sees the project reads the budget; its own lead says what
+          is planned, and whoever works in the project adds the lines. */}
+      {project && budget && (
         <BudgetCard
           project={project}
+          budget={budget}
           canManage={ownsProject}
-          onChange={() => setChangingBudget(true)}
+          // Whoever is in the project and does not only watch may change the lines.
+          canEdit={project.role !== null && project.role !== 'viewer'}
+          onPlannedChange={() => setChangingBudget(true)}
+          onAdd={() => setAddingItem(true)}
+          onChange={setEditingItem}
+          onDelete={setDeletingItem}
         />
       )}
 
@@ -652,6 +669,27 @@ export function ProjectPage() {
           project={project}
           onClose={() => setChangingBudget(false)}
           onSaved={reloadAll}
+        />
+      )}
+      {(addingItem || editingItem) && (
+        <BudgetItemDialog
+          projectId={id}
+          item={editingItem}
+          onClose={() => {
+            setAddingItem(false)
+            setEditingItem(null)
+          }}
+          onSaved={reloadAll}
+        />
+      )}
+      {deletingItem && (
+        <BudgetItemDeleteDialog
+          item={deletingItem}
+          onClose={() => setDeletingItem(null)}
+          onDeleted={() => {
+            setDeletingItem(null)
+            reloadAll()
+          }}
         />
       )}
       {deleting && project && (

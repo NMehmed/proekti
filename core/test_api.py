@@ -7,7 +7,15 @@ from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.test import Client, TestCase
 
-from .models import Action, Checkpoint, Membership, Project, Task, TaskComment
+from .models import (
+    Action,
+    BudgetItem,
+    Checkpoint,
+    Membership,
+    Project,
+    Task,
+    TaskComment,
+)
 
 User = get_user_model()
 
@@ -764,6 +772,287 @@ class ProjectApiTests(TestCase):
                 [{"field": "planned_budget", "old": None, "new": "12500.50"}],
             ],
         )
+
+    def budget_url(self, project=None):
+        return f"/api/projects/{(project or self.project).pk}/budget"
+
+    def item_url(self, item):
+        return f"{self.budget_url()}/items/{item.pk}"
+
+    def post_item(self, payload):
+        return self.post(f"{self.budget_url()}/items", payload)
+
+    def patch_item(self, item, payload):
+        return self.client.patch(
+            self.item_url(item), payload, content_type="application/json"
+        )
+
+    def test_whoever_works_in_the_project_adds_a_budget_item(self):
+        for user, expected in (
+            (self.owner, 201),
+            (self.admin, 201),
+            (self.member, 201),
+            (self.viewer, 403),
+            (self.outsider, 403),
+            (self.stranger, 404),
+        ):
+            with self.subTest(user=user.username):
+                self.login_as(user)
+                response = self.post_item({"name": "Licences", "amount": "125.50"})
+                self.assertEqual(response.status_code, expected)
+        self.assertEqual(BudgetItem.objects.count(), 3)
+        anonymous = Client().post(
+            f"{self.budget_url()}/items",
+            {"name": "Licences", "amount": "125.50"},
+            content_type="application/json",
+        )
+        self.assertEqual(anonymous.status_code, 401)
+
+    def test_a_new_budget_item_says_who_added_it(self):
+        self.login_as(self.member)
+        response = self.post_item({"name": "Licences", "amount": "125.5"})
+        item = BudgetItem.objects.get()
+        self.assertEqual(response.status_code, 201)
+        data = response.json()
+        self.assertEqual(data.pop("created_at"), api_timestamp(item.created_at))
+        self.assertEqual(data.pop("updated_at"), api_timestamp(item.updated_at))
+        self.assertEqual(
+            data,
+            {
+                "id": item.pk,
+                "project_id": self.project.pk,
+                "name": "Licences",
+                "amount": "125.50",
+                "updated_by": user_json(self.member),
+            },
+        )
+
+    def test_a_budget_item_needs_a_name_and_a_sum_above_zero(self):
+        self.login_as(self.member)
+        for payload, field in (
+            ({"name": "", "amount": "125.50"}, "name"),
+            ({"name": "   ", "amount": "125.50"}, "name"),
+            ({"name": "x" * 201, "amount": "125.50"}, "name"),
+            ({"name": "Licences"}, "amount"),
+            ({"name": "Licences", "amount": "0"}, "amount"),
+            ({"name": "Licences", "amount": "-1"}, "amount"),
+            ({"name": "Licences", "amount": "10.999"}, "amount"),
+            ({"name": "Licences", "amount": "ten"}, "amount"),
+            ({"name": "Licences", "amount": None}, "amount"),
+        ):
+            with self.subTest(payload=payload):
+                response = self.post_item(payload)
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(
+                    response.json()["detail"][0]["loc"], ["body", "payload", field]
+                )
+        self.assertFalse(BudgetItem.objects.exists())
+
+    def test_a_budget_item_is_changed_by_whoever_works_in_the_project(self):
+        item = BudgetItem.objects.create(
+            project=self.project, name="Licences", amount=Decimal("125.50")
+        )
+        for user in (self.viewer, self.outsider):
+            with self.subTest(user=user.username):
+                self.login_as(user)
+                response = self.patch_item(item, {"name": "Hardware"})
+                self.assertEqual(response.status_code, 403)
+        self.login_as(self.admin)
+        response = self.patch_item(item, {"name": "Licences and hardware", "amount": "150.5"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            (response.json()["name"], response.json()["amount"]),
+            ("Licences and hardware", "150.50"),
+        )
+        # The one who changed it last is said.
+        self.assertEqual(response.json()["updated_by"], user_json(self.admin))
+        item.refresh_from_db()
+        self.assertEqual(
+            (item.name, item.amount, item.updated_by),
+            ("Licences and hardware", Decimal("150.50"), self.admin),
+        )
+
+    def test_an_edited_budget_item_keeps_the_rules_of_a_new_one(self):
+        item = BudgetItem.objects.create(
+            project=self.project, name="Licences", amount=Decimal("125.50")
+        )
+        self.login_as(self.member)
+        for payload, field in (
+            ({"name": ""}, "name"),
+            ({"name": None}, "name"),
+            ({"amount": "0"}, "amount"),
+            ({"amount": None}, "amount"),
+        ):
+            with self.subTest(payload=payload):
+                response = self.patch_item(item, payload)
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(
+                    response.json()["detail"][0]["loc"], ["body", "payload", field]
+                )
+        response = self.patch_item(item, {})
+        self.assertEqual(response.status_code, 400)
+        item.refresh_from_db()
+        self.assertEqual((item.name, item.amount), ("Licences", Decimal("125.50")))
+
+    def test_a_budget_item_of_another_project_is_not_found_here(self):
+        item = BudgetItem.objects.create(
+            project=self.other, name="Elsewhere", amount=Decimal("1.00")
+        )
+        self.login_as(self.owner)
+        self.assertEqual(self.patch_item(item, {"name": "Here"}).status_code, 404)
+        self.assertEqual(self.client.delete(self.item_url(item)).status_code, 404)
+        self.assertTrue(BudgetItem.objects.filter(pk=item.pk).exists())
+
+    def test_a_budget_item_is_deleted_by_whoever_works_in_the_project(self):
+        item = BudgetItem.objects.create(
+            project=self.project, name="Licences", amount=Decimal("125.50")
+        )
+        self.login_as(self.viewer)
+        self.assertEqual(self.client.delete(self.item_url(item)).status_code, 403)
+        self.login_as(self.member)
+        self.assertEqual(self.client.delete(self.item_url(item)).status_code, 204)
+        self.assertFalse(BudgetItem.objects.filter(pk=item.pk).exists())
+        # Its name stays in the history.
+        rows = self.client.get(self.history_url()).json()
+        self.assertEqual(
+            [(row["verb"], row["target_title"], row["actor"]) for row in rows],
+            [("budget_item_deleted", "Licences", user_json(self.member))],
+        )
+
+    def test_the_budget_shows_the_items_the_total_and_what_is_left(self):
+        Project.objects.filter(pk=self.project.pk).update(
+            planned_budget=Decimal("12500.50")
+        )
+        licences = BudgetItem.objects.create(
+            project=self.project, name="Licences", amount=Decimal("1000"), updated_by=self.member
+        )
+        hardware = BudgetItem.objects.create(
+            project=self.project, name="Hardware", amount=Decimal("250.50")
+        )
+        self.login_as(self.viewer)
+        response = self.client.get(self.budget_url())
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        items = data.pop("items")
+        for row in items:
+            row.pop("created_at")
+            row.pop("updated_at")
+        # In the order they were made, each saying who changed it last.
+        self.assertEqual(
+            items,
+            [
+                {
+                    "id": licences.pk,
+                    "project_id": self.project.pk,
+                    "name": "Licences",
+                    "amount": "1000.00",
+                    "updated_by": user_json(self.member),
+                },
+                {
+                    "id": hardware.pk,
+                    "project_id": self.project.pk,
+                    "name": "Hardware",
+                    "amount": "250.50",
+                    "updated_by": None,
+                },
+            ],
+        )
+        self.assertEqual(
+            data,
+            {"planned_budget": "12500.50", "total": "1250.50", "remaining": "11250.00"},
+        )
+
+    def test_a_budget_that_spent_more_than_planned_says_by_how_much(self):
+        Project.objects.filter(pk=self.project.pk).update(
+            planned_budget=Decimal("1000.00")
+        )
+        BudgetItem.objects.create(
+            project=self.project, name="Licences", amount=Decimal("1500.00")
+        )
+        self.login_as(self.member)
+        data = self.client.get(self.budget_url()).json()
+        self.assertEqual((data["total"], data["remaining"]), ("1500.00", "-500.00"))
+
+    def test_a_budget_without_items_and_without_a_planned_sum(self):
+        self.login_as(self.member)
+        self.assertEqual(
+            self.client.get(self.budget_url()).json(),
+            {"items": [], "total": "0.00", "planned_budget": None, "remaining": None},
+        )
+
+    def test_who_sees_the_budget(self):
+        self.member.email = "carol@example.com"
+        self.member.save()
+        BudgetItem.objects.create(
+            project=self.project, name="Licences", amount=Decimal("1000.00"), updated_by=self.member
+        )
+        # A lead who is not in the project does not get the emails.
+        self.login_as(self.outsider)
+        rows = self.client.get(self.budget_url()).json()["items"]
+        self.assertEqual(rows[0]["updated_by"]["email"], "")
+        self.login_as(self.viewer)
+        rows = self.client.get(self.budget_url()).json()["items"]
+        self.assertEqual(rows[0]["updated_by"]["email"], "carol@example.com")
+        self.login_as(self.stranger)
+        self.assertEqual(self.client.get(self.budget_url()).status_code, 404)
+        self.assertEqual(Client().get(self.budget_url()).status_code, 401)
+
+    def test_a_removed_participant_keeps_their_budget_items(self):
+        BudgetItem.objects.create(
+            project=self.project, name="Licences", amount=Decimal("1000.00"), updated_by=self.member
+        )
+        self.project.memberships.get(user=self.member).delete()
+        self.login_as(self.owner)
+        rows = self.client.get(self.budget_url()).json()["items"]
+        self.assertEqual(
+            (rows[0]["name"], rows[0]["updated_by"]), ("Licences", user_json(self.member))
+        )
+
+    def test_budget_items_are_written_down(self):
+        self.login_as(self.member)
+        self.post_item({"name": "Licences", "amount": "1000.00"})
+        item = BudgetItem.objects.get()
+        self.patch_item(item, {"amount": "1500.00"})
+        self.client.delete(self.item_url(item))
+        # Newest first; a deleted item keeps its name.
+        self.assertEqual(
+            [(row["verb"], row["target_title"], row["changes"]) for row in self.client.get(self.history_url()).json()],
+            [
+                ("budget_item_deleted", "Licences", []),
+                (
+                    "budget_item_edited",
+                    "Licences",
+                    [{"field": "amount", "old": "1000.00", "new": "1500.00"}],
+                ),
+                ("budget_item_added", "Licences", []),
+            ],
+        )
+
+    def test_making_or_changing_a_budget_item_is_an_activity(self):
+        start = datetime(2026, 1, 1, 12, 0, 0, 500000, tzinfo=timezone.utc)
+        day = timedelta(days=1)
+        Project.objects.update(updated_at=start)
+        Membership.objects.update(created_at=start)
+        self.login_as(self.member)
+        self.post_item({"name": "Licences", "amount": "1000.00"})
+        item = BudgetItem.objects.get()
+        # An item made two days after the project.
+        BudgetItem.objects.filter(pk=item.pk).update(updated_at=start + 2 * day)
+        response = self.client.get(self.project_url())
+        self.assertEqual(
+            response.json()["last_activity_at"], api_timestamp(start + 2 * day)
+        )
+        # A changed item counts like a made one.
+        BudgetItem.objects.filter(pk=item.pk).update(updated_at=start + 5 * day)
+        response = self.client.get(self.project_url())
+        self.assertEqual(
+            response.json()["last_activity_at"], api_timestamp(start + 5 * day)
+        )
+        # A deleted one is gone, so the project's own moment moves instead.
+        Project.objects.filter(pk=self.project.pk).update(updated_at=start)
+        self.client.delete(self.item_url(item))
+        self.project.refresh_from_db()
+        self.assertGreater(self.project.updated_at, start)
 
     def project_url(self):
         return f"/api/projects/{self.project.pk}"

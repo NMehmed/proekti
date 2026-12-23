@@ -389,6 +389,71 @@ class CheckpointOut(Schema):
     is_past_due: bool
 
 
+class BudgetItemIn(Schema):
+    """Body for adding a line to the budget of a project."""
+
+    name: str = Field(min_length=1, max_length=200)
+    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def cut_space(cls, value):
+        # A name of spaces is no name.
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("amount")
+    @classmethod
+    def both_places(cls, value: Decimal | None) -> Decimal | None:
+        # Said with both places of the cents, whether it came as "0.5" or 0.5.
+        return None if value is None else value.quantize(Decimal("0.01"))
+
+
+class BudgetItemUpdateIn(BudgetItemIn):
+    """What may change on a line of the budget; each field is optional, and
+    neither can be emptied."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    amount: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
+
+
+class BudgetItemOut(Schema):
+    """One line of a project's budget."""
+
+    id: int
+    project_id: int
+    name: str
+    # A sum in euro, said with both places of the cents.
+    amount: Decimal
+    # Whoever changed it last, the making included; null for an account that has
+    # since been deleted.
+    updated_by: UserOut | None
+    created_at: datetime
+    updated_at: datetime
+
+    @field_validator("amount")
+    @classmethod
+    def both_places(cls, value: Decimal) -> Decimal:
+        return value.quantize(Decimal("0.01"))
+
+
+class BudgetOut(Schema):
+    """The budget of a project: its lines, what they come to, and what is left
+    of what was planned."""
+
+    items: list[BudgetItemOut]
+    # The sum of the lines, "0.00" without any.
+    total: Decimal
+    planned_budget: Decimal | None
+    # What was planned minus the total: below zero once more was spent, and
+    # None while nothing is planned.
+    remaining: Decimal | None
+
+    @field_validator("total", "remaining")
+    @classmethod
+    def both_places(cls, value: Decimal | None) -> Decimal | None:
+        return None if value is None else value.quantize(Decimal("0.01"))
+
+
 class ActionChangeOut(Schema):
     """What one field of a thing was before and after; nothing when it was empty."""
 

@@ -1,5 +1,8 @@
 import { request } from './client'
 import type {
+  Budget,
+  BudgetItem,
+  BudgetItemInput,
   MemberDetails,
   MemberUpdateInput,
   Membership,
@@ -67,6 +70,27 @@ export const updateProjectBudget = (
   projectId: number,
   payload: ProjectBudgetInput,
 ) => request<ProjectWithRole>('PATCH', `/api/projects/${projectId}`, payload)
+
+// The lines of the budget, their sum and what is left of what was planned.
+export const listBudget = (projectId: number) =>
+  request<Budget>('GET', `/api/projects/${projectId}/budget`)
+
+export const createBudgetItem = (projectId: number, payload: BudgetItemInput) =>
+  request<BudgetItem>('POST', `/api/projects/${projectId}/budget/items`, payload)
+
+export const updateBudgetItem = (
+  projectId: number,
+  itemId: number,
+  payload: BudgetItemInput,
+) =>
+  request<BudgetItem>(
+    'PATCH',
+    `/api/projects/${projectId}/budget/items/${itemId}`,
+    payload,
+  )
+
+export const deleteBudgetItem = (projectId: number, itemId: number) =>
+  request<void>('DELETE', `/api/projects/${projectId}/budget/items/${itemId}`)
 
 export const deleteProject = (projectId: number) =>
   request<void>('DELETE', `/api/projects/${projectId}`)

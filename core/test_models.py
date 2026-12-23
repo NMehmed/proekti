@@ -6,7 +6,7 @@ from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.test import TestCase
 
-from .models import Action, Checkpoint, Membership, Project, Task, TaskComment
+from .models import Action, BudgetItem, Checkpoint, Membership, Project, Task, TaskComment
 
 User = get_user_model()
 
@@ -297,6 +297,47 @@ class CheckpointTests(TestCase):
         self.assertFalse(Checkpoint.objects.exists())
 
 
+class BudgetItemTests(TestCase):
+    def setUp(self):
+        self.member = User.objects.create_user("alice")
+        self.outsider = User.objects.create_user("bob")
+        self.project = Project.objects.create(name="Apollo", due_date=DUE)
+        self.project.memberships.create(user=self.member)
+
+    def test_an_item_keeps_its_name_its_sum_and_who_changed_it_last(self):
+        item = BudgetItem.objects.create(
+            project=self.project, name="Licences", amount=Decimal("125.50"), updated_by=self.member
+        )
+        self.project.memberships.create(user=self.outsider)
+        item.name, item.amount, item.updated_by = "Licences and hardware", Decimal("150.00"), self.outsider
+        item.save()
+        item.refresh_from_db()
+        self.assertEqual(
+            (item.name, item.amount, item.updated_by),
+            ("Licences and hardware", Decimal("150.00"), self.outsider),
+        )
+
+    def test_an_item_needs_a_sum_above_zero(self):
+        for amount in (Decimal("0.00"), Decimal("-1.00")):
+            with self.subTest(amount=amount), self.assertRaises(IntegrityError):
+                with transaction.atomic():
+                    BudgetItem.objects.create(project=self.project, name="Nothing", amount=amount)
+
+    def test_an_item_goes_with_its_project(self):
+        BudgetItem.objects.create(project=self.project, name="Licences", amount=Decimal("125.50"))
+        self.project.delete()
+        self.assertFalse(BudgetItem.objects.exists())
+
+    def test_deleting_the_one_who_changed_it_leaves_the_item_without_them(self):
+        item = BudgetItem.objects.create(
+            project=self.project, name="Licences", amount=Decimal("125.50"), updated_by=self.member
+        )
+        self.member.delete()
+        item.refresh_from_db()
+        self.assertIsNone(item.updated_by)
+        self.assertEqual((item.name, item.amount), ("Licences", Decimal("125.50")))
+
+
 class ActionTests(TestCase):
     def setUp(self):
         self.actor = User.objects.create_user("alice")
@@ -365,7 +406,11 @@ class RolePermissionTests(TestCase):
         admin = self.membership(Membership.Role.ADMIN)
         self.assertEqual(
             {p for p in Membership.Permission if admin.has_perm(p)},
-            {Membership.Permission.VIEW_PROJECT, Membership.Permission.CHANGE_TASK},
+            {
+                Membership.Permission.VIEW_PROJECT,
+                Membership.Permission.CHANGE_TASK,
+                Membership.Permission.EDIT_BUDGET,
+            },
         )
 
     def test_only_the_lead_edits_and_deletes(self):
@@ -434,8 +479,22 @@ class RolePermissionTests(TestCase):
             {
                 Membership.Permission.VIEW_PROJECT,
                 Membership.Permission.CHANGE_TASK,
+                Membership.Permission.EDIT_BUDGET,
             },
         )
+
+    def test_whoever_works_in_the_project_edits_its_budget(self):
+        for role, allowed in (
+            (Membership.Role.OWNER, True),
+            (Membership.Role.ADMIN, True),
+            (Membership.Role.MEMBER, True),
+            (Membership.Role.VIEWER, False),
+        ):
+            with self.subTest(role=role):
+                self.assertIs(
+                    self.membership(role).has_perm(Membership.Permission.EDIT_BUDGET),
+                    allowed,
+                )
 
 
 class ProjectStatusTests(TestCase):

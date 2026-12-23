@@ -206,6 +206,9 @@ export type ActionVerb =
   | 'checkpoint_created'
   | 'checkpoint_edited'
   | 'checkpoint_deleted'
+  | 'budget_item_added'
+  | 'budget_item_edited'
+  | 'budget_item_deleted'
 
 // What one field of a thing was before and after; null when it was empty.
 export interface ActionChange {
@@ -255,6 +258,36 @@ export interface ProjectStatusInput {
 // What the lead says about the planned budget; null takes the budget away.
 export interface ProjectBudgetInput {
   planned_budget: string | null
+}
+
+// One line of a project's budget: what went, or goes, into one thing.
+export interface BudgetItem {
+  id: number
+  project_id: number
+  name: string
+  // A sum in euro, said with both places of the cents.
+  amount: string
+  // Whoever changed it last, the making included; null for an account that has
+  // since been deleted.
+  updated_by: User | null
+  created_at: string
+  updated_at: string
+}
+
+// What is said about a line of the budget when it is made or changed.
+export interface BudgetItemInput {
+  name: string
+  amount: string
+}
+
+// The budget of a project: its lines, what they come to, and what is left of
+// what was planned.
+export interface Budget {
+  items: BudgetItem[]
+  total: string
+  planned_budget: string | null
+  // Below zero once more was spent than planned; null while nothing is planned.
+  remaining: string | null
 }
 
 // The details of a project, as its lead changes them.
