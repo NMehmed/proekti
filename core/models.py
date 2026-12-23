@@ -426,8 +426,12 @@ def document_path(instance, filename) -> str:
     return f"documents/{instance.project_id}/{uuid.uuid4().hex}{Path(filename).suffix.lower()}"
 
 
+# The most letters a version's note may have.
+DOCUMENT_NOTE_MAX = 500
+
+
 class Document(models.Model):
-    """One file kept for a project, on the server's disk."""
+    """One version of a document of a project: a file on the server's disk."""
 
     project = models.ForeignKey(
         Project, on_delete=models.CASCADE, related_name="documents"
@@ -447,10 +451,28 @@ class Document(models.Model):
         related_name="documents",
     )
     created_at = models.DateTimeField(auto_now_add=True)
+    # The line of versions this file belongs to; a document's versions share one.
+    line = models.UUIDField(default=uuid.uuid4, editable=False)
+    # Which version of the document this file is, from 1.
+    version = models.PositiveIntegerField(default=1)
+    # What whoever uploaded this version says changed; nothing for the first.
+    note = models.CharField(max_length=DOCUMENT_NOTE_MAX, blank=True)
+    # Whether this is the document's newest version, the one the list shows.
+    is_newest = models.BooleanField(default=True)
 
     class Meta:
         # The documents of a project read newest first.
         ordering = ["-created_at", "-pk"]
+        constraints = [
+            # A document has one newest version, whoever adds one at the same
+            # moment, and one version of each number.
+            models.UniqueConstraint(
+                fields=["line"],
+                condition=models.Q(is_newest=True),
+                name="document_one_newest_version",
+            ),
+            models.UniqueConstraint(fields=["line", "version"], name="document_version_unique"),
+        ]
 
     def __str__(self):
         return self.name
@@ -482,6 +504,7 @@ class Action(models.Model):
         BUDGET_ITEM_EDITED = "budget_item_edited", "Budget item edited"
         BUDGET_ITEM_DELETED = "budget_item_deleted", "Budget item deleted"
         DOCUMENT_UPLOADED = "document_uploaded", "Document uploaded"
+        DOCUMENT_NEW_VERSION = "document_new_version", "Document new version"
         DOCUMENT_DELETED = "document_deleted", "Document deleted"
 
     project = models.ForeignKey(
@@ -529,6 +552,7 @@ class Action(models.Model):
                         "budget_item_edited",
                         "budget_item_deleted",
                         "document_uploaded",
+                        "document_new_version",
                         "document_deleted",
                     ]
                 ),

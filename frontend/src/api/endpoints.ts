@@ -3,6 +3,7 @@ import type {
   Budget,
   BudgetItem,
   BudgetItemInput,
+  DocumentVersion,
   MemberDetails,
   MemberUpdateInput,
   Membership,
@@ -215,9 +216,28 @@ export const uploadDocument = (projectId: number, form: FormData) =>
 export const deleteDocument = (projectId: number, documentId: number) =>
   request<void>('DELETE', `/api/projects/${projectId}/documents/${documentId}`)
 
-// Has the browser offer to save a document under its name.
-export const downloadDocument = (projectId: number, document: ProjectDocument) =>
-  download(
-    `/api/projects/${projectId}/documents/${document.id}/download`,
-    document.name,
+// Has the browser offer to save a document under its name; a version of a
+// document is saved the same way.
+export const downloadDocument = (projectId: number, documentId: number, name: string) =>
+  download(`/api/projects/${projectId}/documents/${documentId}/download`, name)
+
+// Every version of a document, newest first, for everybody who sees the project.
+export const listDocumentVersions = (projectId: number, documentId: number) =>
+  request<DocumentVersion[]>(
+    'GET',
+    `/api/projects/${projectId}/documents/${documentId}/versions`,
+  )
+
+// The most letters a version's note may have, as on the server (DOCUMENT_NOTE_MAX).
+export const DOCUMENT_NOTE_MAX = 500
+
+// Adds a newer version of a document; whoever works in the project may.
+export const addDocumentVersion = (
+  projectId: number,
+  documentId: number,
+  form: FormData,
+) =>
+  upload<ProjectDocument>(
+    `/api/projects/${projectId}/documents/${documentId}/versions`,
+    form,
   )

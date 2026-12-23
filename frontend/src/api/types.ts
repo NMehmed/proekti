@@ -121,7 +121,8 @@ export interface WaitingTask extends Task {
   days_overdue: number
 }
 
-// One file kept for a project.
+// A document of a project, as the list shows it: its newest version. Older
+// versions are asked for by themselves.
 export interface ProjectDocument {
   id: number
   project_id: number
@@ -132,6 +133,22 @@ export interface ProjectDocument {
   // Whoever uploaded it; null once that account is gone.
   uploaded_by: User | null
   created_at: string
+  // Which version of the document this is, from 1.
+  version: number
+}
+
+// One version of a document, as the list of its versions names it.
+export interface DocumentVersion {
+  id: number
+  // Which version of the document this is, from 1.
+  version: number
+  // Its size in bytes.
+  size: number
+  // Whoever uploaded it; null once that account is gone.
+  uploaded_by: User | null
+  created_at: string
+  // What whoever uploaded it says changed; '' for the first version.
+  note: string
 }
 
 // The report a participant wrote most recently, on the task it belongs to.
@@ -235,6 +252,7 @@ export type ActionVerb =
   | 'budget_item_edited'
   | 'budget_item_deleted'
   | 'document_uploaded'
+  | 'document_new_version'
   | 'document_deleted'
 
 // What one field of a thing was before and after; null when it was empty.

@@ -21,6 +21,7 @@ from .models import (
     Action,
     BudgetItem,
     Checkpoint,
+    DOCUMENT_NOTE_MAX,
     Document,
     Membership,
     Project,
@@ -1259,15 +1260,33 @@ def refused_kind(name: str) -> bool:
     return Path(name).suffix.lower() in settings.DOCUMENT_REFUSED_SUFFIXES
 
 
+def versions_of(project_id: int, document_id: int) -> list[Document] | None:
+    """The versions of one document from the first to the newest, whichever of
+    them is named; None when the document is not in the project."""
+    named = (
+        Document.objects.filter(pk=document_id, project_id=project_id)
+        .values_list("line", flat=True)
+        .first()
+    )
+    if named is None:
+        return None
+    return list(
+        Document.objects.filter(project_id=project_id, line=named)
+        .select_related("uploaded_by")
+        .order_by("version")
+    )
+
+
 @projects_router.get("/{project_id}/documents", response=list[schemas.DocumentOut])
 def list_documents(request, project_id: int):
-    """The files of a project, newest first, for everybody who sees the project."""
+    """The documents of a project, newest first and each as its newest version,
+    for everybody who sees the project."""
     _, requester = visible_project(request, project_id)
     rows = [
         schemas.DocumentOut.model_validate(document).model_dump()
-        for document in Document.objects.filter(project_id=project_id).select_related(
-            "uploaded_by"
-        )
+        for document in Document.objects.filter(
+            project_id=project_id, is_newest=True
+        ).select_related("uploaded_by")
     ]
     # A lead who is not in the project does not get the uploader's emails.
     return rows if requester is not None else without_emails(rows, "uploaded_by")
@@ -1323,6 +1342,87 @@ def download_document(request, project_id: int, document_id: int):
     )
 
 
+@projects_router.get(
+    "/{project_id}/documents/{document_id}/versions",
+    response=list[schemas.DocumentVersionOut],
+)
+def list_document_versions(request, project_id: int, document_id: int):
+    """Every version of a document, newest first, for everybody who sees the project."""
+    _, requester = visible_project(request, project_id)
+    versions = versions_of(project_id, document_id)
+    if versions is None:
+        raise HttpError(404, "Document not found.")
+    rows = [
+        schemas.DocumentVersionOut.model_validate(version).model_dump()
+        for version in reversed(versions)
+    ]
+    # A lead who is not in the project does not get the uploader's emails.
+    return rows if requester is not None else without_emails(rows, "uploaded_by")
+
+
+@projects_router.post(
+    "/{project_id}/documents/{document_id}/versions",
+    response={201: schemas.DocumentOut},
+)
+def add_document_version(
+    request, project_id: int, document_id: int, file: File[UploadedFile], note: str = Form("")
+):
+    """Adds a newer version of a document; whoever works in the project may."""
+    membership = acting_membership(request, project_id)
+    if not membership.has_perm(Membership.Permission.ADD_DOCUMENT):
+        raise HttpError(403, "Only participants can add documents.")
+    # The note is what tells the others what changed, so it cannot be left out.
+    said = note.strip()
+    if not said:
+        raise DjangoValidationError({"note": ["Say what changed."]})
+    if len(said) > DOCUMENT_NOTE_MAX:
+        raise DjangoValidationError(
+            {"note": [f"Keep the note within {DOCUMENT_NOTE_MAX} characters."]}
+        )
+    if file.size > settings.DOCUMENT_MAX_BYTES:
+        raise DjangoValidationError({"file": ["The file is too big."]})
+    try:
+        current = Document.objects.get(pk=document_id, project_id=project_id)
+    except Document.DoesNotExist:
+        raise HttpError(404, "Document not found.") from None
+    # Only the newest version gets a newer one, and the document keeps its
+    # name, so the new file must be of its kind.
+    if not current.is_newest:
+        raise HttpError(
+            409, "This version has been replaced. Add the new version to the newest one."
+        )
+    if Path(file.name).suffix.lower() != Path(current.name).suffix.lower():
+        raise DjangoValidationError(
+            {"file": ["The new version must be of the same kind as the document."]}
+        )
+    if refused_kind(file.name) or refused_kind(current.name):
+        raise DjangoValidationError({"file": ["This kind of file is not taken."]})
+    with transaction.atomic():
+        # The newest version gives way first. Should somebody else have added a
+        # newer version in the meantime, nothing is added and no file is kept.
+        if not Document.objects.filter(pk=current.pk, is_newest=True).update(
+            is_newest=False
+        ):
+            raise HttpError(
+                409, "Somebody else already added a newer version. Load the page anew."
+            )
+        newer = Document(
+            project_id=project_id,
+            name=current.name,
+            file=file,
+            size=file.size,
+            uploaded_by=request.auth,
+            line=current.line,
+            version=current.version + 1,
+            note=said,
+        )
+        newer.save()
+        log_action(
+            project_id, request.auth, Action.Verb.DOCUMENT_NEW_VERSION, current.name
+        )
+    return 201, newer
+
+
 @projects_router.delete(
     "/{project_id}/documents/{document_id}", response={204: None}
 )
@@ -1340,9 +1440,15 @@ def delete_document(request, project_id: int, document_id: int):
         raise HttpError(
             403, "Only whoever uploaded a document or the lead may delete it."
         )
-    # Deleting is something that happened in the project; the file goes with the row.
+    # Only the newest version is deleted, and it takes the older ones with it;
+    # an older one on its own would cut the document in two.
+    if not document.is_newest:
+        raise HttpError(
+            409, "Only the newest version is deleted; it takes the older ones with it."
+        )
+    # Deleting is something that happened in the project; every file goes with its row.
     with transaction.atomic():
-        document.delete()
+        Document.objects.filter(project_id=project_id, line=document.line).delete()
         Project.objects.filter(pk=project_id).update(updated_at=timezone.now())
         log_action(
             project_id, request.auth, Action.Verb.DOCUMENT_DELETED, document.name

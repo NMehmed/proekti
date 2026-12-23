@@ -481,7 +481,7 @@ class BudgetOut(Schema):
 
 
 class DocumentOut(Schema):
-    """One file kept for a project."""
+    """One document of a project, as its newest version; its older versions are asked for by themselves."""
 
     id: int
     project_id: int
@@ -492,6 +492,23 @@ class DocumentOut(Schema):
     # Whoever uploaded it; None once that account is gone.
     uploaded_by: UserOut | None
     created_at: datetime
+    # Which version of the document this is, from 1.
+    version: int
+
+
+class DocumentVersionOut(Schema):
+    """One version of a document, as the list of its versions names it."""
+
+    id: int
+    # Which version of the document this is, from 1.
+    version: int
+    # Its size in bytes.
+    size: int
+    # Whoever uploaded it; None once that account is gone.
+    uploaded_by: UserOut | None
+    created_at: datetime
+    # What whoever uploaded it says changed; nothing for the first version.
+    note: str
 
 
 class ActionChangeOut(Schema):

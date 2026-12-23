@@ -190,6 +190,24 @@ export const messages = {
     limit: 'Най-много {size} на файл.',
     name: 'Име (по избор)',
     nameHint: 'Остави празно, за да остане името на файла.',
+    // Said next to a document of several versions; pressing it shows them all.
+    version: 'Версия {number}',
+    newVersion: 'Нова версия',
+    newVersionTitle: 'Нова версия на „{name}“',
+    versionsTitle: 'Версии на „{name}“',
+    versionNow: 'Сега документът е версия {current}; новият файл става версия {next}.',
+    // Said of the first in the list of versions: the document as it is now.
+    currentVersion: 'Текуща',
+    // Said of the first version, which changed nothing.
+    firstVersion: 'Първа версия',
+    // What whoever adds a new version says of it.
+    note: 'Какво е променено',
+    noteNeeded: 'Напиши какво е променено.',
+    noteHint: 'Например: „Добавен е бюджетът за февруари.“',
+    // Said of a file chosen as a new version while it is of another kind than the document.
+    otherKind: 'Новият файл трябва да е от същия вид като документа („{ending}“).',
+    versionUploadedBy: 'Качена от {name} на {moment}',
+    versionUploadedOn: 'Качена на {moment}',
     noDocuments: 'Все още няма документи.',
     download: 'Изтегли',
     deleteTitle: 'Да се изтрие ли документът?',
@@ -225,6 +243,7 @@ export const messages = {
       budget_item_edited: 'промени перо „{target}“',
       budget_item_deleted: 'изтри перо „{target}“',
       document_uploaded: 'добави документ „{target}“',
+      document_new_version: 'качи нова версия на документ „{target}“',
       document_deleted: 'изтри документ „{target}“',
     },
     fields: {

@@ -3583,6 +3583,8 @@ class DocumentApiTests(TestCase):
                 "name": "Specification.pdf",
                 "size": len(self.PDF),
                 "uploaded_by": user_json(self.member),
+                # A document begins as its first version.
+                "version": 1,
             },
         )
         # The file itself lies under the project, under a name of its own.
@@ -3750,3 +3752,262 @@ class DocumentApiTests(TestCase):
         self.login_as(self.owner)
         rows = self.client.get(self.documents_url()).json()
         self.assertEqual([(row["name"], row["uploaded_by"]) for row in rows], [("Plan.pdf", None)])
+
+    def versions_url(self, document):
+        return f"{self.documents_url()}/{document.pk}/versions"
+
+    def add_version(
+        self,
+        document,
+        content=b"%PDF-1.4 second",
+        filename="spec.pdf",
+        note="Added the budget",
+        by=None,
+    ):
+        """A newer version of a document sent by a member, or by whoever is named."""
+        self.login_as(by or self.member)
+        data = {"file": SimpleUploadedFile(filename, content, content_type="application/pdf")}
+        if note is not None:
+            data["note"] = note
+        return self.client.post(self.versions_url(document), data)
+
+    def uploaded(self, name="Plan", content=PDF):
+        """A document uploaded by a member, as its row."""
+        return Document.objects.get(pk=self.upload(name=name, content=content).json()["id"])
+
+    def test_a_new_version_takes_the_place_of_the_old_one_and_keeps_it(self):
+        first_bytes, second_bytes = b"%PDF-1.4 first", b"%PDF-1.4 second"
+        old = self.uploaded(content=first_bytes)
+        response = self.add_version(old, content=second_bytes)
+        self.assertEqual(response.status_code, 201)
+        old, new = Document.objects.order_by("pk")
+        self.assertEqual(response.json().pop("created_at"), api_timestamp(new.created_at))
+        self.assertEqual(
+            response.json(),
+            {
+                "id": new.pk,
+                "project_id": self.project.pk,
+                # The document keeps its name; only the file is another.
+                "name": "Plan.pdf",
+                "size": len(second_bytes),
+                "uploaded_by": user_json(self.member),
+                "version": 2,
+            },
+        )
+        self.assertEqual(
+            (new.version, new.note, new.is_newest), (2, "Added the budget", True)
+        )
+        self.assertFalse(old.is_newest)
+        # The versions belong to one line of versions.
+        self.assertEqual(new.line, old.line)
+        # Both files are kept, each under the project folder.
+        self.assertTrue(Path(old.file.path).exists())
+        self.assertTrue(Path(new.file.path).exists())
+        # The list shows the document once, as its newest version.
+        self.login_as(self.viewer)
+        rows = self.client.get(self.documents_url()).json()
+        self.assertEqual(
+            [(row["id"], row["name"], row["version"], row["size"]) for row in rows],
+            [(new.pk, "Plan.pdf", 2, len(second_bytes))],
+        )
+
+    def test_the_versions_of_a_document_read_from_the_newest(self):
+        one_bytes, two_bytes, three_bytes = b"%PDF one", b"%PDF two", b"%PDF three"
+        one = self.uploaded(content=one_bytes)
+        two = Document.objects.get(
+            pk=self.add_version(one, content=two_bytes, note="Two", by=self.other_member).json()["id"]
+        )
+        three = Document.objects.get(
+            pk=self.add_version(two, content=three_bytes, note="Three").json()["id"]
+        )
+        self.login_as(self.viewer)
+        # Whichever version is named, the answer is the versions of the document.
+        for named in (one, three):
+            with self.subTest(version=named.version):
+                response = self.client.get(self.versions_url(named))
+                self.assertEqual(response.status_code, 200)
+                rows = response.json()
+                self.assertEqual(
+                    [(row["id"], row["version"], row["note"], row["size"]) for row in rows],
+                    [
+                        (three.pk, 3, "Three", len(three_bytes)),
+                        (two.pk, 2, "Two", len(two_bytes)),
+                        (one.pk, 1, "", len(one_bytes)),
+                    ],
+                )
+                self.assertEqual(
+                    [row["created_at"] for row in rows],
+                    [api_timestamp(row.created_at) for row in (three, two, one)],
+                )
+                self.assertEqual(
+                    [row["uploaded_by"] for row in rows],
+                    [
+                        user_json(self.member),
+                        user_json(self.other_member),
+                        user_json(self.member),
+                    ],
+                )
+        # A lead who is only looking in reads the versions without the emails.
+        self.login_as(self.outsider_lead)
+        rows = self.client.get(self.versions_url(one)).json()
+        self.assertEqual([row["version"] for row in rows], [3, 2, 1])
+        self.assertEqual([row["uploaded_by"]["email"] for row in rows], ["", "", ""])
+        self.login_as(self.stranger)
+        self.assertEqual(self.client.get(self.versions_url(one)).status_code, 404)
+        self.assertEqual(Client().get(self.versions_url(one)).status_code, 401)
+        self.login_as(self.viewer)
+        self.assertEqual(
+            self.client.get(f"{self.documents_url()}/999999/versions").status_code, 404
+        )
+
+    def test_every_version_is_downloaded_as_itself(self):
+        first_bytes, second_bytes = b"%PDF-1.4 first", b"%PDF-1.4 second"
+        one = self.uploaded(content=first_bytes)
+        two = Document.objects.get(
+            pk=self.add_version(one, content=second_bytes).json()["id"]
+        )
+        for version, content in ((two, second_bytes), (one, first_bytes)):
+            with self.subTest(version=version.version):
+                response = self.download(version)
+                self.assertEqual(b"".join(response.streaming_content), content)
+                response.close()
+                self.assertIn("Plan.pdf", response["Content-Disposition"])
+
+    def test_a_new_version_says_what_changed(self):
+        document = self.uploaded()
+        before = self.files_kept()
+        for note in (None, "", "   ", "x" * 501):
+            with self.subTest(note=note):
+                response = self.add_version(document, note=note)
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(
+                    response.json()["detail"][0]["loc"], ["body", "payload", "note"]
+                )
+        self.assertEqual(Document.objects.count(), 1)
+        self.assertEqual(self.files_kept(), before)
+        # A note as long as allowed is taken, without what surrounds it.
+        response = self.add_version(document, note="  " + "x" * 500 + "  ")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(Document.objects.get(pk=response.json()["id"]).note, "x" * 500)
+
+    def test_a_new_version_is_of_the_document_s_kind(self):
+        document = self.uploaded()
+        before = self.files_kept()
+        response = self.add_version(document, filename="plan.docx")
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["detail"][0]["loc"], ["body", "payload", "file"])
+        with override_settings(DOCUMENT_MAX_BYTES=8):
+            response = self.add_version(document)
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["detail"][0]["loc"], ["body", "payload", "file"])
+        self.assertEqual(Document.objects.count(), 1)
+        self.assertEqual(self.files_kept(), before)
+        # The kind is read without regard to capital letters.
+        response = self.add_version(document, filename="PLAN.PDF")
+        self.assertEqual(response.status_code, 201)
+
+    def test_only_whoever_works_in_the_project_adds_versions(self):
+        document = self.uploaded()
+        for user, expected in (
+            (self.viewer, 403),
+            (self.outsider_lead, 403),
+            (self.stranger, 404),
+        ):
+            with self.subTest(user=user.username):
+                self.assertEqual(self.add_version(document, by=user).status_code, expected)
+        anonymous = Client().post(
+            self.versions_url(document),
+            {"file": SimpleUploadedFile("spec.pdf", self.PDF), "note": "More"},
+        )
+        self.assertEqual(anonymous.status_code, 401)
+        self.assertEqual(Document.objects.count(), 1)
+        for user in (self.owner, self.other_member, self.member):
+            with self.subTest(user=user.username):
+                response = self.add_version(document, by=user)
+                self.assertEqual(response.status_code, 201)
+                document = Document.objects.get(pk=response.json()["id"])
+        self.login_as(self.viewer)
+        versions = self.client.get(self.versions_url(document)).json()
+        self.assertEqual([row["version"] for row in versions], [4, 3, 2, 1])
+
+    def test_only_the_newest_version_gets_a_new_one(self):
+        one = self.uploaded()
+        two = self.add_version(one).json()
+        # A version that has been replaced gets no second newer version.
+        response = self.add_version(one, content=b"%PDF-1.4 third")
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(Document.objects.count(), 2)
+        response = self.add_version(Document.objects.get(pk=two["id"]), content=b"%PDF-1.4 third")
+        self.assertEqual(response.status_code, 201)
+
+    def test_two_newer_versions_at_once_leave_one(self):
+        one = self.uploaded()
+        kept_before = self.files_kept()
+        rival_bytes = b"%PDF-1.4 rival"
+        rival_of = {}
+
+        def refused_kind_with_a_rival(name):
+            # Right before the request makes room for its version, another one
+            # turns up, as from a second request at the same moment.
+            if not rival_of:
+                rival_of["coming"] = True
+                Document.objects.filter(pk=one.pk).update(is_newest=False)
+                rival_of["version"] = Document.objects.create(
+                    project=self.project,
+                    name=one.name,
+                    file=SimpleUploadedFile("rival.pdf", rival_bytes),
+                    size=len(rival_bytes),
+                    uploaded_by=self.other_member,
+                    line=one.line,
+                    version=2,
+                    note="Rival",
+                )
+            return False
+
+        with mock.patch("core.api.refused_kind", refused_kind_with_a_rival):
+            response = self.add_version(one, content=b"%PDF-1.4 too late")
+        self.assertEqual(response.status_code, 409)
+        # Only the rival is there as the second version; the file that lost is not kept.
+        self.assertEqual(Document.objects.count(), 2)
+        one.refresh_from_db()
+        self.assertFalse(one.is_newest)
+        self.assertTrue(rival_of["version"].is_newest)
+        self.assertEqual(
+            self.files_kept(), sorted([*kept_before, Path(rival_of["version"].file.path).name])
+        )
+
+    def test_deleting_a_document_takes_all_its_versions_and_their_files(self):
+        one = self.uploaded()
+        two = Document.objects.get(pk=self.add_version(one, note="Two").json()["id"])
+        three = Document.objects.get(
+            pk=self.add_version(two, note="Three", by=self.other_member).json()["id"]
+        )
+        paths = [version.file.path for version in (one, two, three)]
+        # An older version does not go on its own: that would cut the document in two.
+        self.login_as(self.owner)
+        response = self.client.delete(f"{self.documents_url()}/{two.pk}")
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(Document.objects.count(), 3)
+        # Whoever uploaded the newest version takes the document with every version.
+        self.login_as(self.other_member)
+        self.assertEqual(self.client.delete(f"{self.documents_url()}/{three.pk}").status_code, 204)
+        self.assertFalse(Document.objects.exists())
+        self.assertEqual([Path(path).exists() for path in paths], [False, False, False])
+        history = self.client.get(f"/api/projects/{self.project.pk}/history").json()
+        self.assertEqual(
+            [row["verb"] for row in history],
+            ["document_deleted", "document_new_version", "document_new_version", "document_uploaded"],
+        )
+        self.assertEqual({row["target_title"] for row in history}, {"Plan.pdf"})
+
+    def test_a_new_version_is_written_down_and_is_an_activity(self):
+        one = self.uploaded()
+        two = Document.objects.get(pk=self.add_version(one).json()["id"])
+        self.login_as(self.owner)
+        history = self.client.get(f"/api/projects/{self.project.pk}/history").json()
+        self.assertEqual(
+            [(row["verb"], row["target_title"], row["actor"]["username"]) for row in history],
+            [("document_new_version", "Plan.pdf", "bob"), ("document_uploaded", "Plan.pdf", "bob")],
+        )
+        project = self.client.get(f"/api/projects/{self.project.pk}").json()
+        self.assertGreaterEqual(project["last_activity_at"], api_timestamp(two.created_at))

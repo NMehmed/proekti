@@ -393,6 +393,10 @@ class DocumentTests(TestCase):
         self.assertEqual(Path(document.file.path).parent, folder)
         with open(document.file.path, "rb") as kept:
             self.assertEqual(kept.read(), self.PDF)
+        # A document begins as its first and newest version, without a note.
+        self.assertEqual(
+            (document.version, document.note, document.is_newest), (1, "", True)
+        )
 
     def test_two_files_of_one_name_do_not_overwrite_each_other(self):
         first, second = self.upload("First"), self.upload("Second")
@@ -422,6 +426,79 @@ class DocumentTests(TestCase):
         self.assertIsNone(document.uploaded_by)
         self.assertEqual(document.name, "Spec")
         self.assertTrue(Path(document.file.path).exists())
+
+    def new_version(self, document, content=b"%PDF-1.4 second"):
+        """A version that takes the place of the one given."""
+        # The newest version gives way first, as the server does it.
+        Document.objects.filter(pk=document.pk, is_newest=True).update(is_newest=False)
+        return Document.objects.create(
+            project=self.project,
+            name=document.name,
+            file=SimpleUploadedFile("spec.pdf", content),
+            size=len(content),
+            uploaded_by=self.uploader,
+            line=document.line,
+            version=document.version + 1,
+            note="Second",
+        )
+
+    def test_the_versions_of_a_document_share_a_line_and_one_is_the_newest(self):
+        first = self.upload("Spec")
+        second = self.new_version(first)
+        third = self.new_version(second)
+        other = self.upload("Other")
+        first.refresh_from_db()
+        second.refresh_from_db()
+        self.assertEqual(
+            [(row.version, row.is_newest) for row in (first, second, third)],
+            [(1, False), (2, False), (3, True)],
+        )
+        # The versions share one line; another document is a line of its own.
+        self.assertEqual(len({row.line for row in (first, second, third)}), 1)
+        self.assertNotEqual(other.line, first.line)
+        # The three files lie apart under the project folder, and they go together.
+        self.assertEqual(len({row.file.path for row in (first, second, third)}), 3)
+        paths = [row.file.path for row in (first, second, third)]
+        Document.objects.filter(line=first.line).delete()
+        self.assertEqual(list(Document.objects.values_list("name", flat=True)), ["Other"])
+        self.assertEqual([Path(path).exists() for path in paths], [False, False, False])
+        self.assertTrue(Path(other.file.path).exists())
+
+    def test_a_line_has_one_version_of_each_number(self):
+        first = self.upload("Spec")
+        second = self.new_version(first)
+        # A second version 2 of the same document is not taken.
+        again = Document(
+            project=self.project,
+            name=first.name,
+            file=SimpleUploadedFile("again.pdf", self.PDF),
+            size=len(self.PDF),
+            uploaded_by=self.uploader,
+            line=first.line,
+            version=second.version,
+        )
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            again.save()
+
+    def test_a_document_has_one_newest_version(self):
+        first = self.upload("Spec")
+        self.new_version(first)
+        # A second newest version of the same document, as of two requests at
+        # once, is not taken; another document is a line of its own and is.
+        rival = Document(
+            project=self.project,
+            name=first.name,
+            file=SimpleUploadedFile("rival.pdf", self.PDF),
+            size=len(self.PDF),
+            uploaded_by=self.uploader,
+            line=first.line,
+            version=3,
+            note="Rival",
+        )
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            rival.save()
+        other = self.upload("Other")
+        self.assertNotEqual(other.line, first.line)
 
 
 class ActionTests(TestCase):

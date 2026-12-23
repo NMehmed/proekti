@@ -16,16 +16,7 @@ import * as api from '../api/endpoints'
 import { describeFailure } from '../api/client'
 import { formatSize } from '../format'
 import { fill, messages } from '../messages'
-
-// What the server says of a file it does not take, in Bulgarian; anything
-// else is said as the server said it.
-function saidOfFile(text: string): string {
-  if (text === 'The file is too big.') {
-    return fill(messages.documents.tooBig, { size: formatSize(api.DOCUMENT_MAX_BYTES) })
-  }
-  if (text === 'This kind of file is not taken.') return messages.documents.refusedKind
-  return text
-}
+import { saidOfFile } from '../documents'
 
 interface DocumentUploadDialogProps {
   projectId: number

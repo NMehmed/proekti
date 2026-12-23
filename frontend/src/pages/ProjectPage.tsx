@@ -49,8 +49,10 @@ import { CheckpointDeleteDialog } from '../components/CheckpointDeleteDialog'
 import { CheckpointDialog } from '../components/CheckpointDialog'
 import { CheckpointsCard } from '../components/CheckpointsCard'
 import { DocumentDeleteDialog } from '../components/DocumentDeleteDialog'
-import { DocumentsCard } from '../components/DocumentsCard'
 import { DocumentUploadDialog } from '../components/DocumentUploadDialog'
+import { DocumentVersionDialog } from '../components/DocumentVersionDialog'
+import { DocumentVersionsDialog } from '../components/DocumentVersionsDialog'
+import { DocumentsCard } from '../components/DocumentsCard'
 import { MemberAddDialog } from '../components/MemberAddDialog'
 import { MemberDetailsDialog } from '../components/MemberDetailsDialog'
 import { MemberRemoveDialog } from '../components/MemberRemoveDialog'
@@ -142,10 +144,13 @@ export function ProjectPage() {
   const [creatingCheckpoint, setCreatingCheckpoint] = useState(false)
   const [editingCheckpoint, setEditingCheckpoint] = useState<Checkpoint | null>(null)
   const [deletingCheckpoint, setDeletingCheckpoint] = useState<Checkpoint | null>(null)
-  // True while a document is being uploaded; the other is the one about to be
-  // deleted.
+  // True while a document is being uploaded; the others are the one about to
+  // be deleted, the one getting a newer version and the one whose versions
+  // are being read.
   const [uploadingDocument, setUploadingDocument] = useState(false)
   const [deletingDocument, setDeletingDocument] = useState<ProjectDocument | null>(null)
+  const [versioningDocument, setVersioningDocument] = useState<ProjectDocument | null>(null)
+  const [versionsDocument, setVersionsDocument] = useState<ProjectDocument | null>(null)
   // The participant the lead is about to remove; null when nobody is.
   const [removing, setRemoving] = useState<Membership | null>(null)
   // The participant whose details the lead is looking at; null when nobody is.
@@ -616,7 +621,8 @@ export function ProjectPage() {
       )}
 
       {/* Everybody who sees the project may download its documents; whoever
-          works in it adds them, and the uploader or its own lead takes them away. */}
+          works in it adds them and gives them newer versions, and the uploader
+          or its own lead takes them away. */}
       {project && documents && (
         <DocumentsCard
           documents={documents}
@@ -625,6 +631,8 @@ export function ProjectPage() {
             project.role === 'owner' || document.uploaded_by?.id === user?.id
           }
           onAdd={() => setUploadingDocument(true)}
+          onNewVersion={setVersioningDocument}
+          onShowVersions={setVersionsDocument}
           onDelete={setDeletingDocument}
         />
       )}
@@ -765,6 +773,19 @@ export function ProjectPage() {
           projectId={id}
           onClose={() => setUploadingDocument(false)}
           onUploaded={reload}
+        />
+      )}
+      {versioningDocument && (
+        <DocumentVersionDialog
+          document={versioningDocument}
+          onClose={() => setVersioningDocument(null)}
+          onUploaded={reload}
+        />
+      )}
+      {versionsDocument && (
+        <DocumentVersionsDialog
+          document={versionsDocument}
+          onClose={() => setVersionsDocument(null)}
         />
       )}
       {deletingDocument && (

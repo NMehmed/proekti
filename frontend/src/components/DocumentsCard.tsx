@@ -16,6 +16,7 @@ import {
 import Delete from '@mui/icons-material/Delete'
 import Download from '@mui/icons-material/Download'
 import InsertDriveFileOutlined from '@mui/icons-material/InsertDriveFileOutlined'
+import Upgrade from '@mui/icons-material/Upgrade'
 import Upload from '@mui/icons-material/Upload'
 import * as api from '../api/endpoints'
 import { errorMessage } from '../api/client'
@@ -24,18 +25,26 @@ import { formatMoment, formatSize } from '../format'
 import { fill, messages } from '../messages'
 import { nameWithUsername } from '../user'
 
-// One document of the project: its name, its size and who uploaded it when.
+// One document of the project, as its newest version: its name, its size and
+// who uploaded that version when.
 function DocumentRow({
   document,
+  canAdd,
   canDelete,
   downloading,
   onDownload,
+  onNewVersion,
+  onShowVersions,
   onDelete,
 }: {
   document: ProjectDocument
+  // Whether this user may give the document a newer version.
+  canAdd: boolean
   canDelete: boolean
   downloading: boolean
   onDownload: (document: ProjectDocument) => void
+  onNewVersion: (document: ProjectDocument) => void
+  onShowVersions: (document: ProjectDocument) => void
   onDelete: (document: ProjectDocument) => void
 }) {
   const uploadedOn = formatMoment(document.created_at)
@@ -45,7 +54,25 @@ function DocumentRow({
         <InsertDriveFileOutlined />
       </ListItemIcon>
       <ListItemText
-        primary={document.name}
+        primary={
+          // A document of several versions says its number; pressing it shows them all.
+          document.version > 1 ? (
+            <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+              <Typography component="span">{document.name}</Typography>
+              <Button
+                size="small"
+                variant="outlined"
+                onClick={() => onShowVersions(document)}
+              >
+                {fill(messages.documents.version, {
+                  number: String(document.version),
+                })}
+              </Button>
+            </Stack>
+          ) : (
+            document.name
+          )
+        }
         secondary={`${formatSize(document.size)} · ${
           document.uploaded_by
             ? fill(messages.documents.uploadedBy, {
@@ -66,6 +93,11 @@ function DocumentRow({
         >
           {messages.documents.download}
         </Button>
+        {canAdd && (
+          <Button size="small" startIcon={<Upgrade />} onClick={() => onNewVersion(document)}>
+            {messages.documents.newVersion}
+          </Button>
+        )}
         {canDelete && (
           <Button
             size="small"
@@ -83,22 +115,27 @@ function DocumentRow({
 
 interface DocumentsCardProps {
   documents: ProjectDocument[]
-  // Whether this user may add a document: whoever works in the project.
+  // Whether this user may add a document or give one a newer version: whoever
+  // works in the project.
   canAdd: boolean
-  // Whether this user may take a given document away: its uploader or the
-  // project's own lead.
+  // Whether this user may take a given document away, with every version of
+  // it: its uploader or the project's own lead.
   canDelete: (document: ProjectDocument) => boolean
   onAdd: () => void
+  onNewVersion: (document: ProjectDocument) => void
+  onShowVersions: (document: ProjectDocument) => void
   onDelete: (document: ProjectDocument) => void
 }
 
-// The files of the project, newest first, for everybody who sees the project
-// to download.
+// The documents of the project, newest first and each as its newest version,
+// for everybody who sees the project to download.
 export function DocumentsCard({
   documents,
   canAdd,
   canDelete,
   onAdd,
+  onNewVersion,
+  onShowVersions,
   onDelete,
 }: DocumentsCardProps) {
   const [downloading, setDownloading] = useState<number | null>(null)
@@ -109,7 +146,7 @@ export function DocumentsCard({
     setDownloading(document.id)
     setMessage('')
     try {
-      await api.downloadDocument(document.project_id, document)
+      await api.downloadDocument(document.project_id, document.id, document.name)
     } catch (reason) {
       setMessage(errorMessage(reason))
     } finally {
@@ -145,9 +182,12 @@ export function DocumentsCard({
                   {index > 0 && <Divider component="li" />}
                   <DocumentRow
                     document={document}
+                    canAdd={canAdd}
                     canDelete={canDelete(document)}
                     downloading={downloading === document.id}
                     onDownload={download}
+                    onNewVersion={onNewVersion}
+                    onShowVersions={onShowVersions}
                     onDelete={onDelete}
                   />
                 </Fragment>
