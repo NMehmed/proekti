@@ -113,6 +113,14 @@ export interface Task {
   is_overdue: boolean
 }
 
+// A task of the signed-in user that waits, as the top bar lists it: not done,
+// and its deadline near or passed. It comes with its project.
+export interface WaitingTask extends Task {
+  project_name: string
+  // Whole days since the deadline passed; 0 while it has not.
+  days_overdue: number
+}
+
 // The report a participant wrote most recently, on the task it belongs to.
 export interface LatestReport {
   task_id: number

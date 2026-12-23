@@ -26,7 +26,7 @@ import Delete from '@mui/icons-material/Delete'
 import Edit from '@mui/icons-material/Edit'
 import PersonAdd from '@mui/icons-material/PersonAdd'
 import PersonRemove from '@mui/icons-material/PersonRemove'
-import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom'
+import { Link as RouterLink, useLocation, useNavigate, useParams } from 'react-router-dom'
 import * as api from '../api/endpoints'
 import { errorMessage } from '../api/client'
 import type {
@@ -118,6 +118,7 @@ export function ProjectPage() {
   const { projectId } = useParams()
   const { user } = useAuth()
   const navigate = useNavigate()
+  const location = useLocation()
   const id = Number(projectId)
   const [addingMember, setAddingMember] = useState(false)
   const [creatingTask, setCreatingTask] = useState(false)
@@ -199,10 +200,34 @@ export function ProjectPage() {
       (task.is_overdue || task.is_due_soon),
   )
 
-  // Called after anything changed: it may show in the overview of the reports too.
+  // The task the top bar sent for is opened once the project is known, so that
+  // the right window opens for whoever looks at it.
+  const sentTask = (location.state as { task?: Task } | null)?.task ?? null
+  const taskShown = viewingTask ?? (project ? sentTask : null)
+
+  // Called after anything changed: it may show in the overview of the reports
+  // too, and the top bar counts the tasks anew.
   function reloadAll() {
     reload()
     reloadReports()
+    api.tasksChanged()
+  }
+
+  // The page keeps a sent task itself once something is done with it, and does
+  // not open it again once its window is closed.
+  function forgetSentTask() {
+    if (sentTask) navigate(location.pathname, { replace: true, state: null })
+  }
+
+  function closeTask() {
+    setViewingTask(null)
+    forgetSentTask()
+  }
+
+  function taskSaved() {
+    if (taskShown) setViewingTask(taskShown)
+    forgetSentTask()
+    reloadAll()
   }
 
   async function changeStatus(status: ProjectStatus) {
@@ -629,29 +654,28 @@ export function ProjectPage() {
         onClose={() => setCreatingTask(false)}
         onCreated={reloadAll}
       />
-      {viewingTask &&
+      {taskShown &&
         // The lead corrects everything and may delete; the others only read
         // or, as the assignee, say how far the task is.
         (ownsProject ? (
           <TaskEditDialog
-            task={viewingTask}
+            task={taskShown}
             members={members ?? []}
-            onClose={() => setViewingTask(null)}
-            onSaved={reloadAll}
+            onClose={closeTask}
+            onSaved={taskSaved}
             onDeleted={reloadAll}
           />
         ) : (
           <TaskDetailsDialog
-            task={viewingTask}
+            task={taskShown}
             // Whoever does the task says how far it is, unless they only watch.
             canSetStatus={
-              project?.role !== 'viewer' &&
-              viewingTask.assignee?.id === user?.id
+              project?.role !== 'viewer' && taskShown.assignee?.id === user?.id
             }
             // Whoever is in the project and does not only watch may comment.
             canComment={project?.role !== null && project?.role !== 'viewer'}
-            onClose={() => setViewingTask(null)}
-            onSaved={reloadAll}
+            onClose={closeTask}
+            onSaved={taskSaved}
           />
         ))}
       {(creatingCheckpoint || editingCheckpoint) && (

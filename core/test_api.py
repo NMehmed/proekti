@@ -3392,3 +3392,101 @@ class ProjectApiTests(TestCase):
             (response.json()["is_due_soon"], response.json()["is_overdue"]),
             (False, False),
         )
+
+    # --- The signed-in user's waiting tasks, in every project, for the top bar.
+
+    def waiting_url(self):
+        return "/api/tasks"
+
+    def test_my_waiting_tasks_of_every_project_come_earliest_deadline_first(self):
+        second = Project.objects.create(
+            name="Borealis", created_by=self.owner, due_date=DUE
+        )
+        second.memberships.create(user=self.member)
+        self.task_due_in(0, title="Today")
+        self.task_due_in(-3, title="Three days late")
+        self.task_due_in(-40, title="Forty days late")
+        self.task_due_in(2, title="Soon")
+        tomorrow = date.today() + timedelta(days=1)
+        Task.objects.create(
+            project=second, title="Elsewhere", assignee=self.member, due_date=tomorrow
+        )
+        self.login_as(self.member)
+        response = self.client.get(self.waiting_url())
+        self.assertEqual(response.status_code, 200)
+        rows = response.json()
+        # A deadline that has passed lies before one that lies ahead.
+        self.assertEqual(
+            [row["title"] for row in rows],
+            ["Forty days late", "Three days late", "Today", "Elsewhere", "Soon"],
+        )
+        self.assertEqual(
+            [
+                (row["project_name"], row["days_overdue"], row["is_overdue"])
+                for row in rows
+            ],
+            [
+                ("Apollo", 40, True),
+                ("Apollo", 3, True),
+                ("Apollo", 0, False),
+                ("Borealis", 0, False),
+                ("Apollo", 0, False),
+            ],
+        )
+        # The whole task comes with each row, as from the list of tasks.
+        self.assertEqual(rows[0]["assignee"]["username"], "carol")
+        self.assertEqual(
+            (rows[3]["project_id"], rows[3]["due_date"]), (second.pk, tomorrow.isoformat())
+        )
+
+    def test_only_what_waits_is_listed(self):
+        # Hers, but finished, without a deadline, or far off.
+        self.task_due_in(-1, status="done")
+        Task.objects.create(project=self.project, title="No date", assignee=self.member)
+        self.task_due_in(4, title="Far off")
+        # Somebody else's, in her own project, though it waits.
+        Task.objects.create(
+            project=self.project,
+            title="Dave's",
+            assignee=self.viewer,
+            due_date=date.today() - timedelta(days=1),
+        )
+        self.login_as(self.member)
+        self.assertEqual(self.client.get(self.waiting_url()).json(), [])
+
+    def test_what_counts_as_near_is_the_same_setting(self):
+        self.task_due_in(2)
+        self.login_as(self.member)
+        with override_settings(TASK_DUE_SOON_DAYS=1):
+            self.assertEqual(self.client.get(self.waiting_url()).json(), [])
+        with override_settings(TASK_DUE_SOON_DAYS=5):
+            rows = self.client.get(self.waiting_url()).json()
+            self.assertEqual([(row["title"], row["is_due_soon"]) for row in rows], [("Spec", True)])
+
+    def test_a_lead_is_told_only_of_their_own_waiting_tasks(self):
+        self.task_due_in(-1)
+        # The lead's own task waits as well.
+        Task.objects.create(
+            project=self.project,
+            title="Lead's",
+            assignee=self.owner,
+            due_date=date.today() - timedelta(days=2),
+        )
+        self.login_as_the_lead()
+        rows = self.client.get(self.waiting_url()).json()
+        self.assertEqual(
+            [(row["title"], row["days_overdue"]) for row in rows], [("Lead's", 2)]
+        )
+
+    def test_who_leaves_a_project_is_not_reminded_of_its_tasks(self):
+        self.task_due_in(-1)
+        self.login_as_the_lead()
+        response = self.client.delete(
+            f"{self.members_url()}/{self.membership_id(self.member)}"
+        )
+        self.assertEqual(response.status_code, 204)
+        self.login_as(self.member)
+        self.assertEqual(self.client.get(self.waiting_url()).json(), [])
+
+    def test_a_visitor_is_refused(self):
+        self.assertEqual(Client().get(self.waiting_url()).status_code, 401)

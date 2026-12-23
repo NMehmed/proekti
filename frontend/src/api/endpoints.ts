@@ -24,6 +24,7 @@ import type {
   TaskUpdateInput,
   User,
   UserOption,
+  WaitingTask,
 } from './types'
 
 export const getCsrfToken = () =>
@@ -188,3 +189,13 @@ export const deleteCheckpoint = (projectId: number, checkpointId: number) =>
 // What was done in a project, newest first; for everybody who sees the project.
 export const listHistory = (projectId: number) =>
   request<Action[]>('GET', `/api/projects/${projectId}/history`)
+
+// The signed-in user's tasks that wait, in every project: not done, and the
+// deadline near or passed. The top bar counts them.
+export const listWaitingTasks = () => request<WaitingTask[]>('GET', '/api/tasks')
+
+// Said by a page after tasks changed, so that the top bar counts them anew.
+export const TASKS_CHANGED_EVENT = 'proekti:tasks-changed'
+
+export const tasksChanged = () =>
+  window.dispatchEvent(new Event(TASKS_CHANGED_EVENT))

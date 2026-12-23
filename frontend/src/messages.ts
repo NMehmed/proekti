@@ -227,6 +227,10 @@ export const messages = {
     soon: 'Срокът наближава',
     dueOn: 'Краен срок: {date}',
     none: 'Няма задачи със наближаващ или минал срок.',
+    // Said in the top bar of a task whose deadline has passed, as "Просрочена от 3 дни".
+    overdueFor: 'Просрочена от {count}',
+    day: 'ден',
+    days: 'дни',
   },
   tasks: {
     title: 'Задачи',

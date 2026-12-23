@@ -10,17 +10,10 @@ import {
   ListItemText,
   Typography,
 } from '@mui/material'
-import type { ChipProps } from '@mui/material/Chip'
 import type { Task } from '../api/types'
+import { deadlineMarkOf } from '../deadline'
 import { formatDate } from '../format'
 import { fill, messages } from '../messages'
-
-// What is said of a task here: its deadline has passed, or it is near.
-const sayings: Record<'overdue' | 'soon', { color: ChipProps['color']; label: string }> =
-  {
-    overdue: { color: 'error', label: messages.reminders.overdue },
-    soon: { color: 'warning', label: messages.reminders.soon },
-  }
 
 interface RemindersCardProps {
   // The signed-in user's tasks that are not done and whose deadline is near or
@@ -49,7 +42,7 @@ export function RemindersCard({ tasks, onOpen }: RemindersCardProps) {
       ) : (
         <List disablePadding>
           {reminders.map((task) => {
-            const saying = task.is_overdue ? sayings.overdue : sayings.soon
+            const mark = deadlineMarkOf(task)
             return (
               <ListItem key={task.id} disableGutters>
                 <ListItemButton onClick={() => onOpen(task)}>
@@ -63,7 +56,9 @@ export function RemindersCard({ tasks, onOpen }: RemindersCardProps) {
                         : undefined
                     }
                   />
-                  <Chip size="small" color={saying.color} label={saying.label} />
+                  {mark && (
+                    <Chip size="small" color={mark.color} label={mark.label} />
+                  )}
                 </ListItemButton>
               </ListItem>
             )

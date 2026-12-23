@@ -22,6 +22,7 @@ api = NinjaAPI(title="Projects API", auth=django_auth)
 auth_router = Router(tags=["auth"])
 users_router = Router(tags=["users"])
 projects_router = Router(tags=["projects"])
+tasks_router = Router(tags=["tasks"])
 
 
 @api.exception_handler(DjangoValidationError)
@@ -1224,6 +1225,36 @@ def list_history(request, project_id: int):
     return history if requester is not None else without_emails(history, "actor")
 
 
+@tasks_router.get("", response=list[schemas.WaitingTaskOut])
+def list_waiting_tasks(request):
+    """The signed-in user's tasks that wait, in every project: not done, and
+    the deadline near or passed. A passed deadline lies before one ahead, so
+    the earliest comes first."""
+    today = date.today()
+    tasks = (
+        Task.objects.filter(assignee=request.auth, due_date__isnull=False)
+        .exclude(status=Task.Status.DONE)
+        .select_related("assignee", "report_by", "project")
+        .order_by("due_date", "pk")
+    )
+    rows = []
+    for task in tasks:
+        task_out = schemas.TaskOut.model_validate(task)
+        # The same saying as in the list of tasks decides what waits.
+        if task_out.is_overdue or task_out.is_due_soon:
+            rows.append(
+                {
+                    **task_out.model_dump(),
+                    "project_name": task.project.name,
+                    "days_overdue": (today - task.due_date).days
+                    if task_out.is_overdue
+                    else 0,
+                }
+            )
+    return rows
+
+
 api.add_router("/auth", auth_router)
 api.add_router("/users", users_router)
 api.add_router("/projects", projects_router)
+api.add_router("/tasks", tasks_router)

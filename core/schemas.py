@@ -261,6 +261,15 @@ class TaskOut(Schema):
         return self
 
 
+class WaitingTaskOut(TaskOut):
+    """A task of the signed-in user that waits: it is not done and its deadline
+    is near or has passed. It comes with the project it belongs to."""
+
+    project_name: str
+    # Whole days since the deadline passed; 0 while it has not.
+    days_overdue: int = Field(default=0, ge=0)
+
+
 class LatestReportOut(Schema):
     """The report a participant wrote most recently, on the task it belongs to."""
 
