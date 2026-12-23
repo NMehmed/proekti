@@ -1,4 +1,6 @@
 from datetime import date, datetime
+from decimal import Decimal
+from typing import Literal
 
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -6,7 +8,7 @@ from django.core.validators import validate_email
 from ninja import Field, Schema
 from pydantic import field_validator
 
-from .models import Membership, Project, Task
+from .models import Action, Checkpoint, Membership, Project, Task
 
 
 class UserCreateIn(Schema):
@@ -115,6 +117,8 @@ class ProjectOut(Schema):
     due_date: date
     status: Project.Status
     is_overdue: bool
+    # A sum in euro with both places of the cents; None until the lead sets it.
+    planned_budget: Decimal | None
     created_at: datetime
 
 
@@ -125,12 +129,22 @@ class ProjectUpdateIn(Schema):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = None
     due_date: date | None = None
+    # The sum the lead foresees to spend; sending null takes the budget away.
+    planned_budget: Decimal | None = Field(
+        default=None, ge=0, max_digits=12, decimal_places=2
+    )
 
     @field_validator("name", mode="before")
     @classmethod
     def cut_space(cls, value):
         # A name of spaces is no name.
         return value.strip() if isinstance(value, str) else value
+
+    @field_validator("planned_budget")
+    @classmethod
+    def both_places(cls, value: Decimal | None) -> Decimal | None:
+        # Said with both places of the cents, whether it came as "0.5" or 0.5.
+        return None if value is None else value.quantize(Decimal("0.01"))
 
 
 class ProjectWithRoleOut(ProjectOut):
@@ -198,6 +212,15 @@ class TaskUpdateIn(Schema):
     assignee_id: int | None = None
     status: Task.Status | None = None
     due_date: date | None = None
+    # The assignee's account of how the task was done; null is refused, as with
+    # the other texts, and an empty one empties the field.
+    report: str | None = Field(default=None, max_length=5000)
+
+    @field_validator("report", mode="before")
+    @classmethod
+    def cut_space(cls, value):
+        # A report of spaces is no report.
+        return value.strip() if isinstance(value, str) else value
 
 
 class TaskOut(Schema):
@@ -210,3 +233,179 @@ class TaskOut(Schema):
     assignee: UserOut | None
     created_at: datetime
     updated_at: datetime
+    review_requested_at: datetime | None
+    # An empty decision is no decision yet.
+    review_decision: Literal["", Task.Review.APPROVED, Task.Review.RETURNED]
+    review_decided_at: datetime | None
+    report: str
+    report_at: datetime | None
+    # Who wrote it, so that a report stays theirs when the task changes hands;
+    # None while there is no report.
+    report_by: UserOut | None
+
+
+class LatestReportOut(Schema):
+    """The report a participant wrote most recently, on the task it belongs to."""
+
+    task_id: int
+    title: str
+    status: Task.Status
+    # Whether that task waits for the lead, and what the lead decided about it.
+    review_requested_at: datetime | None
+    review_decision: Literal["", Task.Review.APPROVED, Task.Review.RETURNED]
+    report: str
+    report_at: datetime
+
+
+class WaitingReportOut(Schema):
+    """A finished task that waits for the lead to look at it."""
+
+    task_id: int
+    title: str
+    assignee: UserOut | None
+    report: str
+    review_requested_at: datetime
+
+
+class ParticipantReportsOut(Schema):
+    """A participant of the project on the lead's overview of reports."""
+
+    id: int
+    user: UserOut
+    role: Membership.Role
+    # How many tasks they have in the project, and how many of them carry a report.
+    task_count: int
+    reported_tasks: int
+    # None when nothing they were assigned carries a report.
+    latest_report: LatestReportOut | None
+
+
+class ReportsOut(Schema):
+    """The lead's overview of the reports in a project."""
+
+    waiting: list[WaitingReportOut]
+    participants: list[ParticipantReportsOut]
+
+
+class TaskDecisionIn(Schema):
+    """The lead's answer to a task that waits for review; a return says what to correct."""
+
+    decision: Task.Review
+    comment: str = Field(default="", max_length=2000)
+
+    @field_validator("comment", mode="before")
+    @classmethod
+    def cut_space(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+class TaskCommentIn(Schema):
+    text: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("text", mode="before")
+    @classmethod
+    def cut_space(cls, value):
+        # A comment of spaces is no comment.
+        return value.strip() if isinstance(value, str) else value
+
+
+class TaskCommentOut(Schema):
+    id: int
+    task_id: int
+    # Null for an account that has since been deleted.
+    author: UserOut | None
+    text: str
+    created_at: datetime
+
+
+class CheckpointIn(Schema):
+    """Body for creating a checkpoint; the project comes from the URL path."""
+
+    title: str = Field(min_length=1, max_length=200)
+    expected_result: str = ""
+    responsible_id: int | None = None
+    due_date: date | None = None
+    status: Checkpoint.Status = Checkpoint.Status.UNFINISHED
+    task_ids: list[int] = []
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def cut_space(cls, value):
+        # A name of spaces is no name.
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("due_date")
+    @classmethod
+    def check_due_date(cls, value: date | None) -> date | None:
+        # A new checkpoint cannot already be past its deadline, like a new project.
+        if value is not None and value < date.today():
+            raise ValueError("The due date cannot be in the past.")
+        return value
+
+
+class CheckpointUpdateIn(Schema):
+    """What the project lead may change of a checkpoint; each field is optional.
+    The responsible person, the date and the tasks may be emptied; the name,
+    the expected result and the status cannot."""
+
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    expected_result: str | None = None
+    responsible_id: int | None = None
+    due_date: date | None = None
+    status: Checkpoint.Status | None = None
+    task_ids: list[int] | None = None
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def cut_space(cls, value):
+        # A name of spaces is no name.
+        return value.strip() if isinstance(value, str) else value
+
+
+class CheckpointTaskOut(Schema):
+    """A task on a checkpoint, as far as the checkpoint shows it."""
+
+    id: int
+    title: str
+    status: Task.Status
+
+
+class CheckpointOut(Schema):
+    """A checkpoint of a project, with its tasks and how far they are."""
+
+    id: int
+    project_id: int
+    title: str
+    expected_result: str
+    responsible: UserOut | None
+    due_date: date | None
+    status: Checkpoint.Status
+    tasks: list[CheckpointTaskOut]
+    done_tasks: int
+    # The share of its tasks that are finished, in whole percent.
+    progress: int
+    # Whether the deadline has passed; it says nothing about the status, which
+    # is the lead's word alone.
+    is_past_due: bool
+
+
+class ActionChangeOut(Schema):
+    """What one field of a thing was before and after; nothing when it was empty."""
+
+    field: str
+    old: str | None
+    new: str | None
+
+
+class ActionOut(Schema):
+    """One line of a project's history."""
+
+    id: int
+    project_id: int
+    # Null for an account that has since been deleted.
+    actor: UserOut | None
+    verb: Action.Verb
+    # The name of what it was done to, as it was then.
+    target_title: str
+    changes: list[ActionChangeOut]
+    created_at: datetime
